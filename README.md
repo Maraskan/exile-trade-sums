@@ -43,3 +43,4 @@ python package.py
 - **Privacy Policy:** [PRIVACY.md](./PRIVACY.md) (`https://github.com/Maraskan/exile-trade-sums/blob/main/PRIVACY.md`)
 - **Store Listing & Submission Notes:** [CHROMEWEBSTORE.md](./CHROMEWEBSTORE.md)
 - **Bugs & Suggestions:** https://github.com/Maraskan/exile-trade-sums/issues
+- **License:** [MIT](./LICENSE)
