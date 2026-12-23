@@ -10,6 +10,7 @@
   <script src="../parser.js"></script>
   <script src="../sorter.js"></script>
   <script src="../content.js"></script>
+  <script src="../sidecard.js"></script>
   <script id="test-summary" type="application/json">{}</script>
   <script>
     const results = [];
@@ -1825,6 +1826,97 @@
       assertEqual(pCj.item.isJewel, true, 'Cluster Jewel detected as jewel');
       const cjOut = window.PoE2TTCalc.calculateTotals(pCj.item, window.PoE2TTCalc.DEFAULT_PREFS);
       assertEqual(cjOut.emptySlots.total, 0, 'full 4-mod Cluster Jewel has 0 open slots (enchant ignored)');
+    });
+
+    test('sidecard_shadow_dom_toggle_sync_and_xss_safety', () => {
+      const origChrome = window.chrome;
+      const stored = {
+        poe2tt_prefs: {
+          maxStr: 90,
+          maxDex: null,
+          maxInt: 60,
+          showTotals: true,
+          showExtendedStats: true,
+          groupAllStats: true,
+          showReqWarnings: true,
+          hiddenStats: ['fireRes', '__proto__'],
+          hiddenStatLabels: { fireRes: '<img src=x onerror=window.__sxss=1>' },
+          temporarilyShowHidden: false,
+        },
+        poe2tt_sidecard_open: false,
+      };
+      const listeners = [];
+      window.__sxss = 0;
+      window.chrome = {
+        runtime: { lastError: null },
+        storage: {
+          local: {
+            get(keys, cb) { cb(JSON.parse(JSON.stringify(stored))); },
+            set(obj, cb) {
+              const changes = {};
+              Object.keys(obj).forEach((k) => {
+                changes[k] = { oldValue: stored[k], newValue: obj[k] };
+                stored[k] = obj[k];
+              });
+              listeners.forEach((fn) => fn(changes, 'local'));
+              if (cb) cb();
+            },
+          },
+          onChanged: {
+            addListener(fn) { listeners.push(fn); },
+            removeListener(fn) {
+              const i = listeners.indexOf(fn);
+              if (i >= 0) listeners.splice(i, 1);
+            },
+          },
+        },
+      };
+
+      try {
+        window.PoE2TTSidecard.destroy();
+        const host = window.PoE2TTSidecard.mount();
+        const shadow = window.PoE2TTSidecard.getShadow();
+        assert(host && host.getAttribute('data-poe2tt') === 'sidecard', 'host tagged data-poe2tt="sidecard"');
+        assert(shadow, 'Shadow DOM attached');
+        assertEqual(window.PoE2TTSidecard.isOpen(), false, 'starts collapsed from storage');
+
+        const tab = shadow.querySelector('.ets-tab');
+        const badge = shadow.querySelector('.ets-tab-badge');
+        assertEqual(tab.getAttribute('aria-expanded'), 'false', 'aria-expanded false initially');
+        assertEqual(badge.textContent, '1', 'badge shows count of valid hidden stats');
+        assertEqual(badge.hidden, false, 'badge visible when stats hidden');
+
+        // Expand via click & verify persistence
+        tab.click();
+        assertEqual(window.PoE2TTSidecard.isOpen(), true, 'opens on tab click');
+        assertEqual(stored.poe2tt_sidecard_open, true, 'open state saved in separate key');
+        assertEqual(tab.getAttribute('aria-expanded'), 'true', 'aria-expanded true when open');
+
+        // XSS safety on hidden chip
+        const chips = shadow.querySelectorAll('.ets-chip');
+        assertEqual(chips.length, 1, 'unsafe __proto__ key filtered out');
+        assertEqual(window.__sxss, 0, 'no XSS executed in sidecard chip');
+        assertEqual(shadow.querySelectorAll('.ets-chip img').length, 0, 'no injected img in sidecard chip');
+
+        // Restore chip clears hiddenStats & hides badge
+        chips[0].click();
+        assertEqual(stored.poe2tt_prefs.hiddenStats, [], 'chip click restores stat');
+        assertEqual(badge.hidden, true, 'badge hides when no stats hidden');
+
+        // Attribute warning value loaded & Escape collapses panel (both from inside input and document)
+        const maxStrInput = shadow.querySelector('[data-ets-field="maxStr"]');
+        assertEqual(maxStrInput.value, '90', 'maxStr loaded into sidecard');
+        maxStrInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        assertEqual(window.PoE2TTSidecard.isOpen(), false, 'Escape inside sidecard collapses panel');
+        tab.click();
+        assertEqual(window.PoE2TTSidecard.isOpen(), true, 're-opens on tab click');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        assertEqual(window.PoE2TTSidecard.isOpen(), false, 'Escape on document collapses sidecard');
+      } finally {
+        window.PoE2TTSidecard.destroy();
+        window.chrome = origChrome;
+        delete window.__sxss;
+      }
     });
 
     Promise.all(asyncTests).then(() => {

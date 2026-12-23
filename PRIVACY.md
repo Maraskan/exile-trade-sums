@@ -8,8 +8,9 @@ Exile Trade Sums does not collect, sell, transmit, or share any personal data, b
 
 The extension only stores your own preferences locally inside your browser:
 - Your optional maximum Strength, Dexterity, and Intelligence limits
-- Display toggles (show totals, show key single stats, combine duplicate stats, show requirement warnings, preview hidden stats)
+- Display toggles (show totals, show key single stats, merge duplicate mods, attribute warnings, show hidden faded)
 - The list and display names of stats you choose to hide
+- Whether the optional right-edge settings Sidecard is expanded or collapsed
 
 All preferences stay exclusively on your device. They are never synced to external servers and never sent to the developer or any third party.
 
@@ -23,7 +24,7 @@ Exile Trade Sums does not use analytics, telemetry, ads, or third-party services
 
 ## Data Retention and Deletion
 
-Your settings remain stored locally in your browser until you click **Reset** inside the extension popup or uninstall the extension.
+Your settings remain stored locally in your browser until you click **Reset** inside the extension popup or sidecard, or uninstall the extension.
 
 ## Changes to This Policy
 

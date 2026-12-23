@@ -16,6 +16,7 @@ RUNTIME_FILES = [
     "parser.js",
     "sorter.js",
     "content.js",
+    "sidecard.js",
     "styles.css",
     "popup.html",
     "popup.css",

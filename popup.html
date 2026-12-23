@@ -8,53 +8,71 @@
 <body>
   <header class="header">
     <h1>Exile Trade Sums</h1>
-    <p class="subtitle">Max attribute limits to equip (empty = off)</p>
+    <p class="subtitle">Same settings also sit in the right-edge tab on Trade pages</p>
   </header>
 
+  <section class="section toggles">
+    <h2 class="section-title">What to show</h2>
+    <label class="toggle">
+      <input id="showTotals" type="checkbox">
+      <span class="toggle-copy">
+        <span class="toggle-title">Stat totals &amp; open slots</span>
+        <span class="toggle-desc">Sums resists, life/mana, attributes, defences &amp; open affixes</span>
+      </span>
+    </label>
+    <label class="toggle">
+      <input id="showExtendedStats" type="checkbox">
+      <span class="toggle-copy">
+        <span class="toggle-title">Key single stats</span>
+        <span class="toggle-desc">Speed, rarity, regen, crit, +skills &amp; similar mods</span>
+      </span>
+    </label>
+    <label class="toggle">
+      <input id="groupAllStats" type="checkbox">
+      <span class="toggle-copy">
+        <span class="toggle-title">Merge duplicate mods</span>
+        <span class="toggle-desc">Combines matching lines into one summed value</span>
+      </span>
+    </label>
+    <label class="toggle">
+      <input id="showReqWarnings" type="checkbox">
+      <span class="toggle-copy">
+        <span class="toggle-title">Attribute warnings</span>
+        <span class="toggle-desc">Flags items above your max Str / Dex / Int</span>
+      </span>
+    </label>
+  </section>
+
   <section class="section">
+    <h2 class="section-title">Max attributes to equip</h2>
+    <p class="section-hint">Leave empty to turn off warnings.</p>
     <div class="grid">
       <label class="field">
-        <span>Max Strength</span>
+        <span>Strength</span>
         <input id="maxStr" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
       </label>
       <label class="field">
-        <span>Max Dexterity</span>
+        <span>Dexterity</span>
         <input id="maxDex" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
       </label>
       <label class="field">
-        <span>Max Intelligence</span>
+        <span>Intelligence</span>
         <input id="maxInt" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
       </label>
     </div>
   </section>
 
-  <section class="section toggles">
-    <label class="toggle">
-      <input id="showTotals" type="checkbox">
-      <span>Show stat total lines</span>
-    </label>
-    <label class="toggle">
-      <input id="showExtendedStats" type="checkbox">
-      <span>Show key single stats (MS, Rarity, Regen, Speed, +Skills)</span>
-    </label>
-    <label class="toggle">
-      <input id="groupAllStats" type="checkbox">
-      <span>Combine duplicate stats</span>
-    </label>
-    <label class="toggle">
-      <input id="showReqWarnings" type="checkbox">
-      <span>Requirement warnings (Str/Dex/Int)</span>
-    </label>
-  </section>
-
   <section class="section hidden-section">
     <div class="hidden-header">
       <span class="hidden-title">Hidden stats</span>
-      <button id="showAllHiddenBtn" type="button" class="link-btn" hidden>Show all</button>
+      <button id="showAllHiddenBtn" type="button" class="link-btn" hidden>Restore all</button>
     </div>
     <label class="toggle hidden-preview-toggle" id="tempShowWrap" hidden>
       <input id="temporarilyShowHidden" type="checkbox">
-      <span>Preview hidden stats</span>
+      <span class="toggle-copy">
+        <span class="toggle-title">Show hidden (faded)</span>
+        <span class="toggle-desc">Reveal hidden lines to restore with ↺</span>
+      </span>
     </label>
     <div id="hiddenStatsList" class="hidden-list"></div>
   </section>

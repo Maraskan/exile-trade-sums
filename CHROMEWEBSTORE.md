@@ -21,7 +21,8 @@ KEY FEATURES
 • Open Modifier Slots — Shows remaining open prefix/suffix slots on magic and rare items (including 4-mod jewels & cluster jewels), handles veiled/crafted/fractured/desecrated/scourge/crucible modifiers properly, and marks corrupted and mirrored items.
 • Attribute Requirement Warnings — Compares each item's Strength, Dexterity, and Intelligence requirements against your own maximum limits (ignoring the item's own attribute bonuses) and highlights missing stats in red.
 • Instant Local Sorting — Click any total line to sort loaded results high-to-low, low-to-high, or back to original order. Hold Ctrl/Shift while clicking our lines, native pseudo lines, or armour/evasion/energy shield/ward mainstats to build a weighted Multi-Sort score; release Ctrl/Shift to sort. Ctrl/Shift+Right-Click removes a stat.
-• Hide Clutter — Hover any added line and click × to hide stats you do not care about. Restore individual stats or preview them anytime from the popup.
+• Hide Clutter — Hover any added line and click × to hide stats you do not care about. Restore individual stats or preview them anytime from the popup or the collapsible right-edge Sidecard.
+• Collapsible Sidecard — Access all settings and hidden stats directly from a compact right-edge tab on Trade pages (synced live with the toolbar popup; press Esc to collapse).
 
 HOW TO USE
 1. Install Exile Trade Sums and open https://www.pathofexile.com/trade/ or https://www.pathofexile.com/trade2/.
@@ -41,7 +42,7 @@ Found a bug or have a suggestion? Open an issue at https://github.com/Maraskan/e
 DISCLAIMER
 Unofficial fan-made tool. Not affiliated with, endorsed by, or sponsored by Grinding Gear Games. Path of Exile and Path of Exile 2 are trademarks of Grinding Gear Games Limited.
 
-Version 1.8.0 — Added Path of Exile 1 trade support.
+Version 1.9.0 — Added collapsible right-edge Sidecard and clearer setting labels.
 
 **Category** [REQUIRED]
 Search Tools *(alternative: Productivity)*
@@ -126,7 +127,8 @@ Source file: [PRIVACY.md](./PRIVACY.md) (hosted in the public GitHub repository)
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.8.0 | 2026-12-23 | Added Path of Exile 1 trade support (`pathofexile.com/trade/*`), PoE 1 Str/Int Life/Mana scaling (`+1 per 2`), Ward, Spell Suppression/Crit Multi/Skill Gems/Regen stats, veiled/scourge/crucible mods, Mirrored items, Stygian Vise/Talisman jewellery, `Str: N` requirements format, and legacy popup pseudo styling | Draft |
+| 1.9.0 | 2026-12-23 | Added collapsible right-edge Sidecard synced live with the popup, clearer setting labels with short descriptions, hidden-stat badge count, and hardened hover `×` button styling | Draft |
+| 1.8.0 | 2026-12-23 | Added Path of Exile 1 trade support (`pathofexile.com/trade/*`), PoE 1 Str/Int Life/Mana scaling (`+1 per 2`), Ward, Spell Suppression/Crit Multi/Skill Gems/Regen stats, veiled/scourge/crucible mods, Mirrored items, Stygian Vise/Talisman jewellery, `Str: N` requirements format, and legacy popup pseudo styling | Superseded |
 | 1.7.0 | 2026-12-23 | Initial store prep: renamed to Exile Trade Sums, English UI, Sigma icons (16/48/128), hardened parser/calculator/sorter/storage, HTTPS-only match pattern | Superseded |
 
 ---
@@ -137,7 +139,7 @@ Build the store ZIP with:
 ```powershell
 python package.py
 ```
-Output: `dist/exile-trade-sums-v1.8.0.zip` (excludes `tests/`, `README.md`, `CHROMEWEBSTORE.md`, `PRIVACY.md`, `package.py`, `.git/`, etc.).
+Output: `dist/exile-trade-sums-v1.9.0.zip` (excludes `tests/`, `README.md`, `CHROMEWEBSTORE.md`, `PRIVACY.md`, `package.py`, `.git/`, etc.).
 
 - [x] `manifest_version: 3`
 - [x] `name` matches `CHROMEWEBSTORE.md` (`Exile Trade Sums`)
@@ -149,4 +151,4 @@ Output: `dist/exile-trade-sums-v1.8.0.zip` (excludes `tests/`, `README.md`, `CHR
 - [ ] Enter Publisher Name & Contact Email privately in Chrome Developer Dashboard
 - [x] Host `PRIVACY.md` at a live public URL (`https://github.com/Maraskan/exile-trade-sums/blob/main/PRIVACY.md`)
 - [ ] Capture at least 1 screenshot (`1280×800` or `640×400`, no alpha)
-- [ ] Upload `dist/exile-trade-sums-v1.8.0.zip` in Chrome Developer Dashboard
+- [ ] Upload `dist/exile-trade-sums-v1.9.0.zip` in Chrome Developer Dashboard

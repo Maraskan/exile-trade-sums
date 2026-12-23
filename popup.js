@@ -148,7 +148,7 @@
     if (!hasHidden) {
       const empty = document.createElement('p');
       empty.className = 'hidden-empty';
-      empty.textContent = 'None hidden · Hover a stat line and click × on the right to hide it.';
+      empty.textContent = 'Nothing hidden yet. Hover an added stat line on the page and click \u00D7.';
       hiddenStatsListEl.appendChild(empty);
       return;
     }

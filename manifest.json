@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Exile Trade Sums",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Shows stat totals, open modifier slots, requirement warnings, and multi-stat sorting on pathofexile.com/trade & trade2.",
   "permissions": ["storage"],
   "icons": {
@@ -24,7 +24,7 @@
         "https://www.pathofexile.com/trade/*",
         "https://www.pathofexile.com/trade2/*"
       ],
-      "js": ["calculator.js", "parser.js", "sorter.js", "content.js"],
+      "js": ["calculator.js", "parser.js", "sorter.js", "content.js", "sidecard.js"],
       "css": ["styles.css"],
       "run_at": "document_idle"
     }

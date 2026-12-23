@@ -36,8 +36,14 @@
   right: 2px;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 2;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 15px;
   height: 15px;
+  margin: 0;
   padding: 0;
   border: 1px solid rgba(175, 160, 120, 0.35);
   border-radius: 3px;

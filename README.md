@@ -17,7 +17,8 @@ Manifest V3 browser extension for `https://www.pathofexile.com/trade/*` (Path of
 - **Key single stats & duplicate combiner (toggleable in popup):** `Movement Speed`, `Item Quantity/Rarity`, `Spirit`, `Life/Mana Regen` (`Regenerate #/% per second` & PoE 2 wording), `ES Recharge`, `Spell Suppression`, `max Resistances`, `Attack/Cast Speed`, `Crit` / `Crit Multi` / `DoT Multi`, `+Level of all … Skills/Skill Gems`, `+Level of Socketed … Gems`, `Accuracy`, `Penetration`, `Damage as Extra`, `% Defences`, `Block`, `Stun Threshold`, `Recoup`, `on Kill` / `per Hit`, `Cooldown Recovery Rate`, plus universal template matching for duplicate lines.
 - **Open modifier slots:** `X Empty Modifiers (YP / ZS)` (hidden on uniques/foil uniques; corrupted & mirrored items flagged; Cluster/Abyss/regular jewels capped at 4 mods; includes `veiled`/`crafted`/`fractured`/`desecrated` and ignores `implicit`/`enchant`/`rune`/`scourge`/`crucible`).
 - **Attribute requirement warnings:** Compares `Requires:` against your configured **Max Strength / Dexterity / Intelligence** limits (item's own `+Str/Dex/Int` mods are *not* counted). Exceeded values are highlighted red with a `Missing: ...` badge.
-- **Hide individual stats:** Hover any injected line and click `×` to hide it across all items (sort values remain available). Restore or preview hidden stats from the popup.
+- **Hide individual stats:** Hover any injected line and click `×` to hide it across all items (sort values remain available). Restore or preview hidden stats from the popup or the collapsible right-edge Sidecard on Trade pages.
+- **Collapsible in-page Sidecard:** Docked right-edge `<` tab (Shadow DOM isolated, zero extra permissions) that expands into the same settings & hidden-stats controls synced live with the toolbar popup (`Esc` collapses).
 
 ## Language Support
 - Extension UI and store listing: **English**

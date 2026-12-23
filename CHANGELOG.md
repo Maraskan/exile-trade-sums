@@ -4,6 +4,17 @@ All notable changes to **Exile Trade Sums** are documented in this file using th
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
+### Added
+- Collapsible right-edge Shadow DOM Sidecard (`sidecard.js`) on `pathofexile.com/trade/*` and `trade2/*` with live two-way sync to the toolbar popup, hidden-stat count badge, `Esc` collapse (including inside inputs), and persisted open/collapsed state (`poe2tt_sidecard_open`).
+- Automated DOM test (`sidecard_shadow_dom_toggle_sync_and_xss_safety`) covering Shadow DOM mount, toggle persistence, XSS safety, chip restore, and `Escape` handling.
+
+### Changed
+- Rewrote popup and sidecard setting labels with short plain-English descriptions (`Stat totals & open slots`, `Key single stats`, `Merge duplicate mods`, `Attribute warnings`, `Show hidden (faded)`, `Restore all`).
+- Hardened `.poe2tt-hide-btn` layout (`display: inline-flex`, `z-index: 2`, `box-sizing: border-box`) against page CSS resets.
+- Updated `manifest.json`, `package.py`, `README.md`, `PRIVACY.md`, and `CHROMEWEBSTORE.md` for `v1.9.0`.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added
