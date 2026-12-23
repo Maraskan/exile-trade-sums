@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Exile Trade Sums - Security, Misuse &amp; Stress Tests</title>
+</head>
+<body>
+  <div id="fixtures"></div>
+  <script src="../calculator.js"></script>
+  <script src="../parser.js"></script>
+  <script src="../sorter.js"></script>
+  <script src="../content.js"></script>
+  <script id="test-summary" type="application/json">{}</script>
+  <script>
+    const results = [];
+    const asyncTests = [];
+    const timings = {};
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg || 'Assertion failed');
+    }
+
+    function assertEqual(actual, expected, msg) {
+      const a = JSON.stringify(actual);
+      const e = JSON.stringify(expected);
+      if (a !== e) throw new Error(`${msg ? msg + ': ' : ''}expected ${e}, got ${a}`);
+    }
+
+    function test(name, fn) {
+      try {
+        const ret = fn();
+        if (ret && typeof ret.then === 'function') {
+          asyncTests.push(
+            ret.then(
+              () => results.push({ name, ok: true }),
+              (err) => results.push({ name, ok: false, error: err && err.message ? err.message : String(err) })
+            )
+          );
+        } else {
+          results.push({ name, ok: true });
+        }
+      } catch (err) {
+        results.push({ name, ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    }
+
+    function createEl(html) {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = html.trim();
+      return wrap.firstElementChild;
+    }
+
+    function wait(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function buildCardHtml(idx) {
+      const rarities = ['rare', 'rare', 'rare', 'magic', 'unique'];
+      const rarity = rarities[idx % rarities.length];
+      const fire = 10 + ((idx * 17) % 45);
+      const cold = 5 + ((idx * 13) % 45);
+      const light = (idx * 19) % 45;
+      const life = 40 + ((idx * 23) % 90);
+      const str = (idx * 7) % 40;
+      const dexReq = 20 + ((idx * 11) % 100);
+      const intReq = 20 + ((idx * 29) % 100);
+      const eva = 400 + ((idx * 31) % 1500);
+      const isJewel = idx % 15 === 0;
+      const corrupted = idx % 7 === 0;
+      return `
+        <div class="row" data-id="stress-${idx}">
+          <div class="item-popup item-popup--${rarity} item-popup--poe2">
+            <div class="item-popup__header">
+              <div class="item-popup__header-line">${isJewel ? 'Ruby Jewel' : 'Expert Armour ' + idx}</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-popup__property" data-field="evasion">Evasion Rating: ${eva}</div>
+              <div class="requirements">Requires: Level 65, <span>${dexReq}</span> Dex, <span>${intReq}</span> Int</div>
+              <div class="implicitMod"><span class="lc l">I</span><span class="lc s">+${10 + (idx % 10)}% to Fire and Cold Resistances</span></div>
+              <div class="explicitMod"><span class="lc l">P1</span><span class="lc s">+${life} to maximum Life</span></div>
+              <div class="explicitMod"><span class="lc l">P2</span><span class="lc s">${20 + (idx % 80)}% increased Evasion Rating</span></div>
+              <div class="explicitMod"><span class="lc l">S1</span><span class="lc s">+${fire}% to Fire Resistance</span></div>
+              <div class="explicitMod"><span class="lc l">S2</span><span class="lc s">+${cold}% to Cold Resistance</span></div>
+              ${light > 0 ? `<div class="explicitMod"><span class="lc l">S3</span><span class="lc s">+${light}% to Lightning Resistance</span></div>` : ''}
+              ${str > 0 ? `<div class="explicitMod"><span class="lc l">S2</span><span class="lc s">+${str} to Strength</span></div>` : ''}
+              <div class="pseudoMod"><span class="lc s">+${fire + 10 + (idx % 10)}% total to Fire Resistance</span></div>
+              ${corrupted ? '<div class="unmet">Corrupted</div>' : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. ADVERSARIAL / SECURITY TESTS
+    // ------------------------------------------------------------------
+
+    test('sec_xss_in_mod_and_pseudo_lines', () => {
+      window.__xss = 0;
+      const card = document.createElement('div');
+      card.className = 'row';
+      const popup = document.createElement('div');
+      popup.className = 'item-popup item-popup--rare';
+      const content = document.createElement('div');
+      content.className = 'item-popup__content';
+
+      const m1 = document.createElement('div');
+      m1.className = 'explicitMod';
+      m1.textContent = '+10% to <img src=x onerror="window.__xss=1"> damage';
+      const m2 = document.createElement('div');
+      m2.className = 'explicitMod';
+      m2.textContent = '+15% to <img src=x onerror="window.__xss=1"> damage';
+      const p1 = document.createElement('div');
+      p1.className = 'pseudoMod';
+      p1.textContent = '<script>window.__xss=2<\/script> +20 to Life';
+      content.appendChild(m1);
+      content.appendChild(m2);
+      content.appendChild(p1);
+      popup.appendChild(content);
+      card.appendChild(popup);
+      document.body.appendChild(card);
+
+      try {
+        window.PoE2TTContent.processCard(card);
+        const totals = card.querySelector('[data-poe2tt="totals"]');
+        assert(totals, 'totals rendered');
+        assertEqual(totals.querySelectorAll('img,script,svg,iframe').length, 0, 'no HTML elements injected');
+        assertEqual(window.__xss, 0, 'no script executed');
+        assert(Object.prototype.polluted === undefined, 'no prototype pollution');
+      } finally {
+        card.remove();
+      }
+    });
+
+    test('sec_prototype_key_collision_calc_and_sorter', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        unidentified: false,
+        isJewel: false,
+        isJewellery: false,
+        requires: { level: null, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+10 to constructor', kind: 'explicit', affixType: 'P' },
+          { text: '+10 to __proto__', kind: 'explicit', affixType: 'P' },
+          { text: '+10 to toString', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: ['+10 constructor', '+10 toString', '+10 __proto__', '+10 valueOf', '+10 hasOwnProperty'],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      Object.keys(out.sortValues).forEach((k) => {
+        assert(typeof k === 'string' && !k.startsWith('function '), `bad sortValues key: ${k}`);
+        assert(typeof out.sortValues[k] === 'number' && Number.isFinite(out.sortValues[k]), `bad sortValue for ${k}`);
+      });
+
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const row = createEl(`
+        <div class="row">
+          <div class="item-popup item-popup--rare">
+            <div class="item-popup__content">
+              <div class="pseudoMod"><span class="lc s">constructor 50</span></div>
+              <div class="pseudoMod"><span class="lc s">toString 40</span></div>
+              <div class="pseudoMod"><span class="lc s">__proto__ 30</span></div>
+              <div class="explicitMod" data-poe2tt-sort-key="__proto__">spoof proto</div>
+              <div class="explicitMod" data-poe2tt-sort-key="constructor">spoof ctor</div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(row);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processCard(row);
+        const ctorPseudo = row.querySelectorAll('.pseudoMod')[0];
+        const tsPseudo = row.querySelectorAll('.pseudoMod')[1];
+        const protoPseudo = row.querySelectorAll('.pseudoMod')[2];
+        const spoofProto = row.querySelector('[data-poe2tt-sort-key="__proto__"]');
+        const spoofCtor = row.querySelector('[data-poe2tt-sort-key="constructor"]');
+
+        [ctorPseudo, tsPseudo, protoPseudo].forEach((el) => {
+          window.PoE2TTSorter.handleSortClick({
+            target: el, button: 0, ctrlKey: true, shiftKey: false, metaKey: false,
+            preventDefault() {}, stopPropagation() {},
+          });
+        });
+        window.PoE2TTSorter.handleSortClick({
+          target: spoofProto, button: 0, ctrlKey: true, shiftKey: false, metaKey: false,
+          preventDefault() {}, stopPropagation() {},
+        });
+        window.PoE2TTSorter.handleSortClick({
+          target: spoofCtor, button: 0, ctrlKey: true, shiftKey: false, metaKey: false,
+          preventDefault() {}, stopPropagation() {},
+        });
+        window.PoE2TTSorter.flushPendingMultiSort();
+        const st = window.PoE2TTSorter.getState();
+        assert(!st.multiKeys.includes('__proto__'), 'must reject spoofed __proto__ key');
+        assert(!st.multiKeys.includes('constructor'), 'must reject spoofed constructor key');
+        assert(Object.prototype.polluted === undefined, 'Object.prototype untouched');
+        assert(st.multiKeys.every((k) => typeof k === 'string'), 'all multiKeys are strings');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('sec_extreme_numbers_no_infinity_or_nan', () => {
+      const huge = '9'.repeat(320);
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        unidentified: false,
+        isJewel: false,
+        isJewellery: false,
+        requires: { level: null, str: null, dex: null, int: null },
+        modLines: [
+          { text: `+${huge}% to Fire Resistance`, kind: 'explicit', affixType: 'S' },
+          { text: `+1e308 to maximum Life`, kind: 'explicit', affixType: 'P' },
+          { text: `+1e308 to Strength`, kind: 'explicit', affixType: 'S' },
+          { text: `+1e308% to Cold Resistance`, kind: 'explicit', affixType: 'S' },
+          { text: `+${huge} to Mana`, kind: 'explicit', affixType: 'P' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const allTexts = out.totalLines.map((l) => l.text).join(' | ');
+      assert(!/Infinity|NaN/i.test(allTexts), `found Infinity/NaN in totalLines: ${allTexts}`);
+      Object.entries(out.sortValues).forEach(([k, v]) => {
+        assert(Number.isFinite(v), `non-finite sortValue for ${k}: ${v}`);
+      });
+
+      const req = window.PoE2TTParser.parseRequiresText(`Requires: Level ${huge}, ${huge} Str`);
+      assert(req.level === null || Number.isFinite(req.level), `non-finite req level: ${req.level}`);
+      assert(req.str === null || Number.isFinite(req.str), `non-finite req str: ${req.str}`);
+
+      // Multi-sort score with huge opposite values (-1e308 vs +1e308) must not produce NaN%
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const r1 = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+1 to Life</div></div></div></div>');
+      const r2 = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+1 to Life</div></div></div></div>');
+      container.append(r1, r2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTSorter.registerRowData(r1, { sortValues: { big: 1e308 }, sortLabels: { big: 'Big' }, pseudoKeyMap: {} });
+        window.PoE2TTSorter.registerRowData(r2, { sortValues: { big: -1e308 }, sortLabels: { big: 'Big' }, pseudoKeyMap: {} });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'big');
+        const badges = Array.from(container.querySelectorAll('[data-poe2tt="score-badge"]')).map((b) => b.textContent);
+        assert(badges.length === 2, '2 score badges expected');
+        badges.forEach((txt) => assert(!/NaN|Infinity/i.test(txt), `bad score badge: ${txt}`));
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('sec_redos_and_giant_mod_strings', () => {
+      const t0 = performance.now();
+      const evilStrings = [
+        '1 '.repeat(12000),
+        'a1 '.repeat(8000) + 'end',
+        '+10% to ' + 'X'.repeat(50000) + ' Resistance',
+        'Adds 1 to 2 ' + 'Y'.repeat(30000) + ' Damage',
+        '10' + '.'.repeat(10000) + '5 to Life',
+      ];
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        unidentified: false,
+        isJewel: false,
+        isJewellery: false,
+        requires: { level: null, str: null, dex: null, int: null },
+        modLines: evilStrings.flatMap((t) => [{ text: t, kind: 'explicit', affixType: 'P' }, { text: t, kind: 'explicit', affixType: 'S' }]),
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const dt = performance.now() - t0;
+      timings.redos_ms = Number(dt.toFixed(2));
+      assert(dt < 150, `ReDoS / giant string took too long: ${dt.toFixed(1)}ms`);
+      out.totalLines.forEach((l) => {
+        assert(l.text.length <= 300, `oversized output line (${l.text.length} chars)`);
+      });
+      Object.values(out.sortLabels).forEach((lbl) => {
+        assert(lbl.length <= 120, `oversized sort label (${lbl.length} chars)`);
+      });
+    });
+
+    test('sec_bidi_and_control_chars_stripped_in_labels', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        unidentified: false,
+        isJewel: false,
+        isJewellery: false,
+        requires: { level: null, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+10% to \u202EEvil\u200B\u0000 Stat', kind: 'explicit', affixType: 'P' },
+          { text: '+12% to \u202EEvil\u200B\u0000 Stat', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const lbls = Object.values(out.sortLabels).join(' ');
+      assert(!/[\u202A-\u202E\u2066-\u2069\u200B\u0000]/.test(lbls), `control/bidi char leaked into label: ${JSON.stringify(lbls)}`);
+    });
+
+    // ------------------------------------------------------------------
+    // 2. MISUSE TESTS (FEHLNUTZUNG)
+    // ------------------------------------------------------------------
+
+    test('misuse_corrupted_prefs_normalization', () => {
+      const badValues = [
+        'broken-string',
+        12345,
+        null,
+        undefined,
+        ['a', 'b'],
+        {
+          maxStr: -50,
+          maxDex: 'abc',
+          maxInt: Infinity,
+          showTotals: 'yes',
+          hiddenStats: 'not-an-array',
+          hiddenStatLabels: ['bad'],
+          temporarilyShowHidden: 1,
+        },
+        {
+          hiddenStats: [123, null, '', '__proto__', 'constructor', 'fireRes', 'fireRes', 'x'.repeat(500)],
+          hiddenStatLabels: { fireRes: 99999, __proto__: { evil: true } },
+        },
+      ];
+      badValues.forEach((raw, idx) => {
+        const out = window.PoE2TTCalc.calculateTotals(
+          { rarity: 'rare', requires: { level: 10, str: 5, dex: 5, int: 5 }, modLines: [{ text: '+10% to Fire Resistance', kind: 'explicit', affixType: 'S' }], nativePseudos: [] },
+          raw
+        );
+        assert(out && Array.isArray(out.totalLines), `badValues[${idx}] crashed calculateTotals`);
+        assert(Array.isArray(out.reqCheck.exceeded), `badValues[${idx}] broke reqCheck`);
+      });
+
+      const prefs = window.PoE2TTContent.getPrefs('broken-string');
+      assert(!Object.prototype.hasOwnProperty.call(prefs, '0'), `string spread into prefs: ${JSON.stringify(prefs)}`);
+
+      const prefs2 = window.PoE2TTContent.getPrefs({
+        hiddenStats: [123, null, '', '__proto__', 'constructor', 'fireRes', 'fireRes'],
+        hiddenStatLabels: { fireRes: 999, ok: 'Life' },
+      });
+      assertEqual(prefs2.hiddenStats, ['fireRes'], `dirty hiddenStats not cleaned: ${JSON.stringify(prefs2.hiddenStats)}`);
+      assertEqual(prefs2.hiddenStatLabels.fireRes, undefined, 'non-string label must be dropped');
+      assertEqual(prefs2.hiddenStatLabels.ok, 'Life', 'valid label kept');
+    });
+
+    test('misuse_hide_stat_rejects_prototype_keys_and_caps_count', () => {
+      const rejected1 = window.PoE2TTContent.hideStat('__proto__', 'Bad', { rerender: false });
+      const rejected2 = window.PoE2TTContent.hideStat('constructor', 'Bad', { rerender: false });
+      const rejected3 = window.PoE2TTContent.hideStat(12345, 'Bad', { rerender: false });
+      assertEqual(rejected1, false, '__proto__ must be rejected');
+      assertEqual(rejected2, false, 'constructor must be rejected');
+      assertEqual(rejected3, false, 'number key must be rejected');
+    });
+
+    test('misuse_rapid_ctrl_click_weight_cap_and_non_row_sibling', () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const header = createEl('<div class="resultset-header">Header Banner</div>');
+      const r1 = createEl('<div class="row" id="r1"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+10 to maximum Life</div></div></div></div>');
+      const r2 = createEl('<div class="row" id="r2"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+50 to maximum Life</div></div></div></div>');
+      const loadMore = createEl('<div class="controls"><button>Load More</button></div>');
+      container.append(header, r1, r2, loadMore);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processCard(r1);
+        window.PoE2TTContent.processCard(r2);
+        // Spam Ctrl+Click 150 times
+        for (let i = 0; i < 150; i++) {
+          window.PoE2TTSorter.addOrWeightMultiKey(container, 'life', { deferReorder: true });
+        }
+        window.PoE2TTSorter.flushPendingMultiSort();
+        const st = window.PoE2TTSorter.getState();
+        assert(st.multiWeights.life <= 99, `weight uncapped: ${st.multiWeights.life}`);
+
+        // Verify Load More button stays at the bottom and header stays at the top
+        assert(container.firstElementChild === header, 'header must remain first child after sort');
+        assert(container.lastElementChild === loadMore, 'Load More must remain last child after sort');
+        assert(r2.compareDocumentPosition(r1) & Node.DOCUMENT_POSITION_FOLLOWING, 'r2 (50 Life) must be before r1 (10 Life)');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('misuse_detached_container_clears_ghost_sort_bar', () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const r1 = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+10 to maximum Life</div></div></div></div>');
+      container.appendChild(r1);
+      document.body.appendChild(container);
+      window.PoE2TTContent.processCard(r1);
+      window.PoE2TTSorter.addOrWeightMultiKey(container, 'life', { deferReorder: true });
+      assert(document.querySelector('[data-poe2tt="sort-bar"]'), 'sort bar should be shown');
+
+      // Trade 2 wipes & replaces results while Ctrl is held
+      container.remove();
+      window.PoE2TTSorter.flushPendingMultiSort();
+      assert(!document.querySelector('[data-poe2tt="sort-bar"]'), 'ghost sort bar must be removed when container is detached');
+      assertEqual(window.PoE2TTSorter.getState().mode, null, 'sorter mode reset on detached container');
+    });
+
+    test('misuse_text_selection_does_not_trigger_sort', () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const r1 = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+10 to maximum Life</div></div></div></div>');
+      const r2 = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+80 to maximum Life</div></div></div></div>');
+      container.append(r1, r2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processCard(r1);
+        window.PoE2TTContent.processCard(r2);
+        const lifeLine = r1.querySelector('[data-poe2tt-sort-key="life"]');
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(lifeLine);
+        sel.removeAllRanges();
+        sel.addRange(range);
+
+        const triggered = window.PoE2TTSorter.handleSortClick({
+          target: lifeLine, button: 0, ctrlKey: false, shiftKey: false, metaKey: false,
+          preventDefault() {}, stopPropagation() {},
+        });
+        sel.removeAllRanges();
+        assertEqual(triggered, false, 'normal click while selecting text must not trigger sort');
+      } finally {
+        window.getSelection().removeAllRanges();
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('misuse_split_span_req_warning_no_observer_loop', async () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const card = createEl(`
+        <div class="row">
+          <div class="item-popup item-popup--rare">
+            <div class="item-popup__content">
+              <div class="requirements">Requires: Level 61, <span class="colourDefault">45</span> Dex, <span class="colourDefault">45</span> Int</div>
+              <div class="explicitMod"><span class="lc l">P1</span><span class="lc s">+70 to maximum Life</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(card);
+      document.body.appendChild(container);
+
+      const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxDex: 30, maxInt: 30 };
+      let observerTriggers = 0;
+      const obs = new MutationObserver((mutations) => {
+        if (window.PoE2TTSorter && window.PoE2TTSorter.isInReorder()) return;
+        const added = [];
+        for (const rec of mutations) {
+          for (const n of rec.addedNodes) {
+            if (n.nodeType === 1 && !(n.closest && n.closest('[data-poe2tt], [data-poe2tt-req-warn]'))) {
+              added.push(n);
+            }
+          }
+        }
+        if (added.length === 0) return;
+        const cards = window.PoE2TTContent.collectCardsFromNodes(added);
+        if (cards.length > 0) {
+          observerTriggers += 1;
+          if (observerTriggers <= 10) {
+            window.PoE2TTContent.processCard(cards[0], prefs);
+          }
+        }
+      });
+      obs.observe(container, { childList: true, subtree: true });
+      if (window.PoE2TTSorter) window.PoE2TTSorter.setObserver(obs);
+
+      try {
+        window.PoE2TTContent.processCard(card, prefs);
+        // Second pass exercises unwrapRequirementHighlights on live split-span nodes
+        window.PoE2TTContent.processCard(card, prefs);
+        await wait(120);
+        assertEqual(observerTriggers, 0, `split-span req warning re-triggered MutationObserver ${observerTriggers} times!`);
+      } finally {
+        obs.disconnect();
+        if (window.PoE2TTSorter) window.PoE2TTSorter.setObserver(null);
+        container.remove();
+      }
+    });
+
+    test('misuse_popup_corrupted_storage_and_editing_race', async () => {
+      const iframe = document.createElement('iframe');
+      iframe.style.display = 'none';
+      document.body.appendChild(iframe);
+      try {
+        const htmlResp = await fetch('../popup.html');
+        const cssResp = await fetch('../popup.css');
+        const jsResp = await fetch('../popup.js');
+        const htmlText = await htmlResp.text();
+        const cssText = await cssResp.text();
+        const jsText = await jsResp.text();
+
+        let stored = {
+          poe2tt_prefs: {
+            maxStr: -10,
+            maxDex: 'bad',
+            maxInt: Infinity,
+            showTotals: true,
+            hiddenStats: [123, null, '', '__proto__', 'constructor', 'fireRes', 'fireRes', 'customBad'],
+            hiddenStatLabels: { fireRes: '<img src=x onerror=window.__pxss=1>', customBad: 42 },
+            temporarilyShowHidden: 'nope',
+          },
+        };
+        const listeners = [];
+        const mockChrome = {
+          runtime: { lastError: null },
+          storage: {
+            local: {
+              get(keys, cb) { cb(JSON.parse(JSON.stringify(stored))); },
+              set(obj, cb) {
+                const prev = stored.poe2tt_prefs;
+                stored.poe2tt_prefs = obj.poe2tt_prefs;
+                listeners.forEach((fn) => fn({ poe2tt_prefs: { oldValue: prev, newValue: obj.poe2tt_prefs } }, 'local'));
+                if (cb) cb();
+              },
+            },
+            onChanged: {
+              addListener(fn) { listeners.push(fn); },
+            },
+          },
+        };
+
+        const doc = iframe.contentDocument;
+        doc.open();
+        doc.write(htmlText.replace('<link rel="stylesheet" href="popup.css">', `<style>${cssText}</style>`).replace('<script src="popup.js"><\/script>', ''));
+        doc.close();
+        iframe.contentWindow.chrome = mockChrome;
+        iframe.contentWindow.__pxss = 0;
+
+        // Run popup.js inside iframe
+        const s = doc.createElement('script');
+        s.textContent = jsText;
+        doc.body.appendChild(s);
+        await wait(30);
+
+        assertEqual(doc.getElementById('maxStr').value, '', 'negative maxStr should sanitize to empty');
+        assertEqual(doc.getElementById('maxDex').value, '', 'non-numeric maxDex should sanitize to empty');
+        assertEqual(doc.getElementById('maxInt').value, '', 'Infinity maxInt should sanitize to empty');
+        const chips = Array.from(doc.querySelectorAll('.hidden-chip'));
+        assertEqual(chips.length, 2, `only valid string hiddenStats should render (got ${chips.map(c => c.textContent).join(', ')})`);
+        assertEqual(iframe.contentWindow.__pxss, 0, 'no XSS inside popup chips');
+        assertEqual(doc.querySelectorAll('.hidden-chip img').length, 0, 'no HTML injected in popup chip');
+
+        // Race check: user edits maxStr (starts debounce), then external hiddenStats update arrives before 150ms
+        const maxStrInput = doc.getElementById('maxStr');
+        maxStrInput.focus();
+        maxStrInput.value = '120';
+        maxStrInput.dispatchEvent(new iframe.contentWindow.Event('input', { bubbles: true }));
+
+        const extUpdate = Object.assign({}, stored.poe2tt_prefs, { maxStr: null, hiddenStats: ['fireRes', 'life'], hiddenStatLabels: { fireRes: 'Fire', life: 'Life' } });
+        stored.poe2tt_prefs = extUpdate;
+        listeners.forEach((fn) => fn({ poe2tt_prefs: { newValue: extUpdate } }, 'local'));
+        await wait(20);
+        assertEqual(maxStrInput.value, '120', 'external storage.onChanged must NOT clobber actively typed unsaved input');
+
+        // Reset wins over pending debounced save
+        doc.getElementById('resetBtn').click();
+        await wait(200);
+        assertEqual(stored.poe2tt_prefs.maxStr, null, 'Reset must win over pending debounced save');
+        assertEqual(maxStrInput.value, '', 'maxStr cleared after Reset');
+
+        // Flush on pagehide
+        maxStrInput.value = '88';
+        maxStrInput.dispatchEvent(new iframe.contentWindow.Event('input', { bubbles: true }));
+        iframe.contentWindow.dispatchEvent(new iframe.contentWindow.Event('pagehide'));
+        assertEqual(stored.poe2tt_prefs.maxStr, 88, 'pending popup save must flush on pagehide');
+      } finally {
+        iframe.remove();
+      }
+    });
+
+    test('misuse_extension_context_invalidated_no_crash', () => {
+      const origChrome = window.chrome;
+      window.chrome = {
+        runtime: { lastError: { message: 'Extension context invalidated.' } },
+        storage: {
+          local: {
+            get() { throw new Error('Extension context invalidated.'); },
+            set() { throw new Error('Extension context invalidated.'); },
+          },
+        },
+      };
+      try {
+        const ok = window.PoE2TTContent.hideStat('coldRes', 'Cold', { rerender: false });
+        assertEqual(ok, true, 'hideStat should not throw when chrome.storage throws');
+        window.PoE2TTContent.unhideStat('coldRes', { rerender: false });
+      } finally {
+        window.chrome = origChrome;
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // 3. STRESS TESTS
+    // ------------------------------------------------------------------
+
+    test('stress_500_cards_process_and_sort', () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const htmlParts = [];
+      for (let i = 0; i < 500; i++) htmlParts.push(buildCardHtml(i));
+      container.innerHTML = htmlParts.join('');
+      document.body.appendChild(container);
+      try {
+        const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxDex: 60, maxInt: 60 };
+        const t0 = performance.now();
+        const count = window.PoE2TTContent.processAll(container, prefs);
+        const tProc = performance.now() - t0;
+        assertEqual(count, 500, 'processed 500 cards');
+
+        const t1 = performance.now();
+        window.PoE2TTSorter.sortRowsByKey(container, 'eleRes');
+        window.PoE2TTSorter.sortRowsByKey(container, 'eleRes');
+        window.PoE2TTSorter.sortRowsByKey(container, 'eleRes');
+        const tSingle = performance.now() - t1;
+
+        const t2 = performance.now();
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'eleRes', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'life', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'mainEvasion', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'life', { deferReorder: true });
+        window.PoE2TTSorter.flushPendingMultiSort();
+        const tMulti = performance.now() - t2;
+
+        timings.stress_500_process_ms = Number(tProc.toFixed(1));
+        timings.stress_500_single_3x_ms = Number(tSingle.toFixed(1));
+        timings.stress_500_multi_ms = Number(tMulti.toFixed(1));
+
+        assert(tProc < 3000, `500 card processing too slow: ${tProc.toFixed(1)}ms`);
+        assert(tSingle < 1500, `500 card single sort (3x) too slow: ${tSingle.toFixed(1)}ms`);
+        assert(tMulti < 1500, `500 card multi sort too slow: ${tMulti.toFixed(1)}ms`);
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('stress_single_card_300_mods', () => {
+      const lines = [];
+      for (let i = 0; i < 300; i++) {
+        lines.push(`<div class="explicitMod"><span class="lc l">P1</span><span class="lc s">+${(i % 20) + 1}% to Custom Stat ${i % 40}</span></div>`);
+      }
+      const card = createEl(`<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content">${lines.join('')}</div></div></div>`);
+      document.body.appendChild(card);
+      try {
+        const t0 = performance.now();
+        window.PoE2TTContent.processCard(card);
+        const dt = performance.now() - t0;
+        timings.card_300_mods_ms = Number(dt.toFixed(1));
+        assert(dt < 500, `300-mod card took too long: ${dt.toFixed(1)}ms`);
+      } finally {
+        card.remove();
+      }
+    });
+
+    test('stress_idempotent_50x_rerender', () => {
+      const card = createEl(`
+        <div class="row">
+          <div class="item-popup item-popup--rare">
+            <div class="item-popup__content">
+              <div class="requirements">Requires: Level 65, <span>80</span> Dex, <span>90</span> Int</div>
+              <div class="explicitMod"><span class="lc l">P1</span><span class="lc s">+80 to maximum Life</span></div>
+              <div class="explicitMod"><span class="lc l">S1</span><span class="lc s">+30% to Fire Resistance</span></div>
+              <div class="pseudoMod"><span class="lc s">+30% total to Fire Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.body.appendChild(card);
+      try {
+        const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxDex: 50, maxInt: 50 };
+        for (let i = 0; i < 50; i++) window.PoE2TTContent.processCard(card, prefs);
+        assertEqual(card.querySelectorAll('[data-poe2tt="totals"]').length, 1, 'exactly 1 totals block');
+        assertEqual(card.querySelectorAll('[data-poe2tt="req-warning"]').length, 1, 'exactly 1 req warning badge');
+        assertEqual(card.querySelectorAll('[data-poe2tt-req-warn]').length, 2, 'exactly 2 highlighted req tokens');
+      } finally {
+        card.remove();
+      }
+    });
+
+    test('stress_chunked_200_cards_and_noise', async () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      document.body.appendChild(container);
+      try {
+        const t0 = performance.now();
+        const promises = [];
+        for (let b = 0; b < 10; b++) {
+          const added = [];
+          for (let i = 0; i < 20; i++) {
+            const card = createEl(buildCardHtml(b * 20 + i));
+            container.appendChild(card);
+            added.push(card);
+          }
+          for (let n = 0; n < 50; n++) {
+            const noise = document.createElement('span');
+            noise.textContent = 'noise';
+            added[0].appendChild(noise);
+            added.push(noise);
+          }
+          const cards = window.PoE2TTContent.collectCardsFromNodes(added);
+          promises.push(window.PoE2TTContent.enqueueCards(cards, { chunkSize: 12 }));
+        }
+        await Promise.all(promises);
+        const dt = performance.now() - t0;
+        timings.chunked_200_plus_noise_ms = Number(dt.toFixed(1));
+        const processed = container.querySelectorAll('[data-poe2tt="totals"]').length;
+        assertEqual(processed, 200, 'all 200 cards processed despite noise burst');
+      } finally {
+        container.remove();
+      }
+    });
+
+    test('stress_1000_cards_and_deep_dom', () => {
+      const container = document.createElement('div');
+      container.className = 'resultset';
+      const parts = [];
+      for (let i = 0; i < 1000; i++) parts.push(buildCardHtml(i));
+      container.innerHTML = parts.join('');
+      document.body.appendChild(container);
+      try {
+        const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxDex: 60, maxInt: 60 };
+        const t0 = performance.now();
+        const count = window.PoE2TTContent.processAll(container, prefs);
+        const tProc = performance.now() - t0;
+        assertEqual(count, 1000, 'processed 1000 cards');
+
+        const t1 = performance.now();
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'eleRes', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'life', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'mainEvasion', { deferReorder: true });
+        window.PoE2TTSorter.flushPendingMultiSort();
+        const tMulti = performance.now() - t1;
+        timings.stress_1000_process_ms = Number(tProc.toFixed(1));
+        timings.stress_1000_multi_ms = Number(tMulti.toFixed(1));
+        assert(tProc < 5000, `1000 card processing too slow: ${tProc.toFixed(1)}ms`);
+        assert(tMulti < 2500, `1000 card multi-sort too slow: ${tMulti.toFixed(1)}ms`);
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+
+      // Deeply nested card (100 nested divs + 1000 junk sibling divs)
+      const deep = createEl('<div class="row"><div class="item-popup item-popup--rare"><div class="item-popup__content"><div class="explicitMod">+20 to maximum Life</div></div></div></div>');
+      const inner = deep.querySelector('.item-popup__content');
+      let cur = inner;
+      for (let i = 0; i < 100; i++) {
+        const d = document.createElement('div');
+        cur.appendChild(d);
+        cur = d;
+      }
+      cur.textContent = 'Armour: 100';
+      for (let i = 0; i < 1000; i++) {
+        const s = document.createElement('span');
+        s.textContent = 'filler ' + i;
+        inner.appendChild(s);
+      }
+      document.body.appendChild(deep);
+      try {
+        const t2 = performance.now();
+        window.PoE2TTContent.processCard(deep);
+        const tDeep = performance.now() - t2;
+        timings.deep_dom_card_ms = Number(tDeep.toFixed(1));
+        assert(tDeep < 200, `deep DOM card too slow: ${tDeep.toFixed(1)}ms`);
+      } finally {
+        deep.remove();
+      }
+    });
+
+    test('stress_label_registry_bounded', () => {
+      const row = document.createElement('div');
+      const sortValues = {};
+      const sortLabels = {};
+      for (let i = 0; i < 2000; i++) {
+        sortValues[`tpl:stress_${i}`] = i;
+        sortLabels[`tpl:stress_${i}`] = `Stress Label ${i}`;
+      }
+      window.PoE2TTSorter.registerRowData(row, { sortValues, sortLabels, pseudoKeyMap: {} });
+      assert(typeof window.PoE2TTSorter.getLabelRegistrySize === 'function', 'labelRegistry cap not implemented yet');
+      const size = window.PoE2TTSorter.getLabelRegistrySize();
+      assert(size <= 500, `labelRegistry grew unbounded: ${size}`);
+    });
+
+    Promise.all(asyncTests).then(() => {
+      const passed = results.filter((r) => r.ok).length;
+      const failed = results.length - passed;
+      document.getElementById('test-summary').textContent = JSON.stringify({ passed, failed, timings, results });
+    });
+  </script>
+</body>
+</html>

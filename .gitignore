@@ -1,0 +1,32 @@
+# Build & packaging artifacts (attach ZIPs to GitHub Releases instead)
+dist/
+build/
+*.crx
+*.zip
+
+# Extension signing keys & secrets (NEVER commit)
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Node (in case local tooling is added later)
+node_modules/
+
+# Logs, IDE & OS files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

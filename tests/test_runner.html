@@ -1,0 +1,1837 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Exile Trade Sums - Tests</title>
+</head>
+<body>
+  <div id="fixtures"></div>
+  <script src="../calculator.js"></script>
+  <script src="../parser.js"></script>
+  <script src="../sorter.js"></script>
+  <script src="../content.js"></script>
+  <script id="test-summary" type="application/json">{}</script>
+  <script>
+    const results = [];
+    const asyncTests = [];
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg || 'Assertion failed');
+    }
+
+    function assertEqual(actual, expected, msg) {
+      const a = JSON.stringify(actual);
+      const e = JSON.stringify(expected);
+      if (a !== e) throw new Error(`${msg ? msg + ': ' : ''}expected ${e}, got ${a}`);
+    }
+
+    function test(name, fn) {
+      try {
+        const ret = fn();
+        if (ret && typeof ret.then === 'function') {
+          asyncTests.push(
+            ret.then(
+              () => results.push({ name, ok: true }),
+              (err) => results.push({ name, ok: false, error: err && err.message ? err.message : String(err) })
+            )
+          );
+        } else {
+          results.push({ name, ok: true });
+        }
+      } catch (err) {
+        results.push({ name, ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    }
+
+    // --- Task 1: PoE2TTCalc tests ---
+    test('screenshot_belt_totals', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 48, str: null, dex: null, int: null },
+        modLines: [
+          { text: '15% reduced Flask Charges used', kind: 'implicit', affixType: null },
+          { text: 'Has 2 Charm Slots', kind: 'implicit', affixType: null },
+          { text: '+206 to Armour', kind: 'explicit', affixType: 'P' },
+          { text: '+74 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '+33% to Lightning Resistance', kind: 'explicit', affixType: 'S' },
+          { text: '+18% to Chaos Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+33% total to Lightning Resistance'), 'missing lightning res: ' + texts.join(', '));
+      assert(texts.includes('+18% total to Chaos Resistance'), 'missing chaos res: ' + texts.join(', '));
+      assert(texts.includes('+33% total Elemental Resistance'), 'missing ele res: ' + texts.join(', '));
+      assert(texts.includes('+74 total maximum Life'), 'missing life: ' + texts.join(', '));
+      assert(texts.includes('+206 total to Armour'), 'missing armour: ' + texts.join(', '));
+      assertEqual(out.emptySlots.text, '2 Empty Modifiers (1P / 1S)', 'emptySlots.text');
+    });
+
+    test('native_pseudo_dedup', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 48, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+206 to Armour', kind: 'explicit', affixType: 'P' },
+          { text: '+74 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '+33% to Lightning Resistance', kind: 'explicit', affixType: 'S' },
+          { text: '+18% to Chaos Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: ['+33% total to Lightning Resistance', '2 Empty Modifiers'],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(!texts.includes('+33% total to Lightning Resistance'), 'should skip duplicate lightning');
+      assert(texts.includes('+18% total to Chaos Resistance'), 'should keep chaos');
+      assert(texts.includes('+33% total Elemental Resistance'), 'should keep ele res');
+      assertEqual(out.emptySlots.show, false, 'emptySlots should be hidden when native pseudo present');
+    });
+
+    test('all_and_dual_resistances', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 60, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+12% to all Elemental Resistances', kind: 'implicit', affixType: null },
+          { text: '+20% to Fire and Cold Resistances', kind: 'explicit', affixType: 'S' },
+          { text: '+15% to Lightning Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+32% total to Fire Resistance'), 'fire res: ' + texts.join(', '));
+      assert(texts.includes('+32% total to Cold Resistance'), 'cold res: ' + texts.join(', '));
+      assert(texts.includes('+27% total to Lightning Resistance'), 'lightning res: ' + texts.join(', '));
+      assert(texts.includes('+91% total Elemental Resistance'), 'ele res: ' + texts.join(', '));
+      assert(!texts.some((t) => /Fire and Cold/i.test(t)), 'dual line leaked to generic total');
+      assert(!texts.some((t) => /all Elemental Resistances/i.test(t)), 'all-ele line leaked to generic total');
+    });
+
+    test('attributes_life_mana_scaling', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 60, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+10 to all Attributes', kind: 'explicit', affixType: 'S' },
+          { text: '+15 to Strength and Intelligence', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+25 total to Strength'), 'str: ' + texts.join(', '));
+      assert(texts.includes('+10 total to Dexterity'), 'dex: ' + texts.join(', '));
+      assert(texts.includes('+25 total to Intelligence'), 'int: ' + texts.join(', '));
+      assert(texts.includes('+60 total Attributes'), 'total attrs: ' + texts.join(', '));
+      assert(texts.includes('+50 total maximum Life'), 'life from str: ' + texts.join(', '));
+      assert(texts.includes('+50 total maximum Mana'), 'mana from int: ' + texts.join(', '));
+    });
+
+    test('req_warning_ignores_item_own_stats', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 61, str: 0, dex: 45, int: 45 },
+        modLines: [{ text: '+30 to Intelligence', kind: 'explicit', affixType: 'S' }],
+        nativePseudos: [],
+      };
+      const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxStr: 50, maxDex: 45, maxInt: 33 };
+      const out = window.PoE2TTCalc.calculateTotals(item, prefs);
+      assertEqual(out.reqCheck.exceeded, [
+        { stat: 'int', label: 'Int', required: 45, limit: 33, missing: 12 },
+      ]);
+      assertEqual(out.reqCheck.warningText, 'Missing: 12 Int (Max: 33)');
+    });
+
+    test('no_requires_or_level_only', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 48, str: null, dex: null, int: null },
+        modLines: [],
+        nativePseudos: [],
+      };
+      const prefs = { ...window.PoE2TTCalc.DEFAULT_PREFS, maxStr: 10, maxDex: 10, maxInt: 10 };
+      const out = window.PoE2TTCalc.calculateTotals(item, prefs);
+      assertEqual(out.reqCheck.exceeded.length, 0);
+      assertEqual(out.reqCheck.warningText, null);
+    });
+
+    test('corrupted_and_unique_empty_slots', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const uniqueOut = window.PoE2TTCalc.calculateTotals(
+        { rarity: 'unique', corrupted: false, requires: { level: 1, str: null, dex: null, int: null }, modLines: [], nativePseudos: [] },
+        window.PoE2TTCalc.DEFAULT_PREFS
+      );
+      assertEqual(uniqueOut.emptySlots, null, 'unique emptySlots');
+
+      const corruptedOut = window.PoE2TTCalc.calculateTotals(
+        {
+          rarity: 'rare',
+          corrupted: true,
+          requires: { level: 1, str: null, dex: null, int: null },
+          modLines: [
+            { text: '+10 to Armour', kind: 'explicit', affixType: 'P' },
+            { text: '+10 to maximum Life', kind: 'explicit', affixType: 'P' },
+            { text: '+10% to Fire Resistance', kind: 'explicit', affixType: 'S' },
+            { text: '+10% to Cold Resistance', kind: 'explicit', affixType: 'S' },
+          ],
+          nativePseudos: [],
+        },
+        window.PoE2TTCalc.DEFAULT_PREFS
+      );
+      assertEqual(corruptedOut.emptySlots.corrupted, true);
+      assert(corruptedOut.emptySlots.text.includes('(corrupted)'), 'corrupted text: ' + corruptedOut.emptySlots.text);
+
+      const magicOut = window.PoE2TTCalc.calculateTotals(
+        {
+          rarity: 'magic',
+          corrupted: false,
+          requires: { level: 1, str: null, dex: null, int: null },
+          modLines: [{ text: '+10 to maximum Life', kind: 'explicit', affixType: 'P' }],
+          nativePseudos: [],
+        },
+        window.PoE2TTCalc.DEFAULT_PREFS
+      );
+      assertEqual(magicOut.emptySlots.text, '1 Empty Modifier (1S)');
+    });
+
+    test('generic_duplicate_stats_and_reduced_ignored', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 1, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+12 to Spirit', kind: 'rune', affixType: null },
+          { text: '+18 to Spirit', kind: 'explicit', affixType: 'P' },
+          { text: '15% reduced Flask Charges used', kind: 'implicit', affixType: null },
+          { text: 'Adds 12 to 18 Physical Damage', kind: 'explicit', affixType: 'P' },
+        ],
+        nativePseudos: [],
+      };
+      const onOut = window.PoE2TTCalc.calculateTotals(item, { ...window.PoE2TTCalc.DEFAULT_PREFS, groupAllStats: true });
+      assert(onOut.totalLines.map((l) => l.text).includes('+30 total to Spirit'), 'spirit total');
+      assert(!onOut.totalLines.some((l) => /Flask Charges/i.test(l.text)), 'reduced should be ignored');
+      assert(!onOut.totalLines.some((l) => /Physical Damage/i.test(l.text)), 'range should be ignored');
+
+      const offOut = window.PoE2TTCalc.calculateTotals(item, {
+        ...window.PoE2TTCalc.DEFAULT_PREFS,
+        showExtendedStats: false,
+        groupAllStats: false,
+      });
+      assert(!offOut.totalLines.some((l) => /Spirit/i.test(l.text)), 'spirit omitted when both showExtendedStats and groupAllStats are false');
+    });
+
+    test('explicit_only_affix_slot_count', () => {
+      assert(window.PoE2TTCalc, 'PoE2TTCalc is not defined');
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 1, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+15% to Fire Resistance', kind: 'implicit', affixType: null },
+          { text: '+10% to Cold Resistance', kind: 'rune', affixType: null },
+          { text: '+12% to Lightning Resistance', kind: 'enchant', affixType: null },
+          { text: '+40 to maximum Life', kind: 'fractured', affixType: 'P' },
+          { text: '+20% to Fire Resistance', kind: 'crafted', affixType: 'S' },
+          { text: '+30 to Armour', kind: 'desecrated', affixType: 'P' },
+          { text: '+15% to Chaos Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+35% total to Fire Resistance'), 'fire total incl implicit+crafted');
+      assert(texts.includes('+10% total to Cold Resistance'), 'cold total incl rune');
+      assert(texts.includes('+12% total to Lightning Resistance'), 'light total incl enchant');
+      assertEqual(out.emptySlots.total, 2, 'only fractured/crafted/desecrated/explicit count');
+      assertEqual(out.emptySlots.text, '2 Empty Modifiers (1P / 1S)');
+    });
+
+    // --- Task 2: PoE2TTParser tests ---
+    function createEl(html) {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = html.trim();
+      return wrap.firstElementChild;
+    }
+
+    test('parse_requires_screenshot_format', () => {
+      assert(window.PoE2TTParser, 'PoE2TTParser is not defined');
+      assertEqual(
+        window.PoE2TTParser.parseRequiresText('Requires: Level 61, 45 Dex, 45 Int'),
+        { level: 61, str: null, dex: 45, int: 45 }
+      );
+      assertEqual(
+        window.PoE2TTParser.parseRequiresText('Requires: Level 48'),
+        { level: 48, str: null, dex: null, int: null }
+      );
+      assertEqual(
+        window.PoE2TTParser.parseRequiresText('Requires Level 70, 120 Str, 80 Dex'),
+        { level: 70, str: 120, dex: 80, int: null }
+      );
+      assertEqual(
+        window.PoE2TTParser.parseRequiresText('No requirements here'),
+        { level: null, str: null, dex: null, int: null }
+      );
+    });
+
+    test('parse_trade2_card_full', () => {
+      assert(window.PoE2TTParser, 'PoE2TTParser is not defined');
+      const card = createEl(`
+        <div class="row" data-id="abc">
+          <div class="middle">
+            <div class="itemPopupContainer rarePopup">
+              <div class="itemBoxContent">
+                <div class="requirements">Requires: Level 61, 45 Dex, 45 Int</div>
+                <div class="implicitMod"><span class="lc s">15% reduced Flask Charges used</span></div>
+                <div class="runeMod"><span class="lc s">+12% to Fire Resistance</span></div>
+                <div class="fracturedMod"><span class="lc l">P2</span><span class="lc s">+80 to maximum Life</span></div>
+                <div class="explicitMod"><span class="lc l">P4 [187–225]</span><span class="lc s">+206 to Armour</span><span class="lc r">Encased (≥54)</span></div>
+                <div class="desecratedMod"><span class="lc l">S3</span><span class="lc s">+33% to Lightning Resistance</span></div>
+                <div class="explicitMod"><span class="lc l">S3</span><span class="lc s">+18% to Chaos Resistance</span></div>
+                <div class="pseudoMod"><span class="lc s">+33% total to Lightning Resistance</span></div>
+                <div class="unmet">Corrupted</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assert(parsed, 'parsed should not be null');
+      assertEqual(parsed.item.rarity, 'rare');
+      assertEqual(parsed.item.corrupted, true);
+      assertEqual(parsed.item.requires, { level: 61, str: null, dex: 45, int: 45 });
+      assertEqual(parsed.item.nativePseudos, ['+33% total to Lightning Resistance']);
+      assertEqual(parsed.item.modLines.length, 6);
+      assertEqual(parsed.item.modLines[0], { text: '15% reduced Flask Charges used', kind: 'implicit', affixType: null });
+      assertEqual(parsed.item.modLines[1], { text: '+12% to Fire Resistance', kind: 'rune', affixType: null });
+      assertEqual(parsed.item.modLines[2], { text: '+80 to maximum Life', kind: 'fractured', affixType: 'P' });
+      assertEqual(parsed.item.modLines[3], { text: '+206 to Armour', kind: 'explicit', affixType: 'P' });
+      assertEqual(parsed.item.modLines[4], { text: '+33% to Lightning Resistance', kind: 'desecrated', affixType: 'S' });
+      assertEqual(parsed.item.modLines[5], { text: '+18% to Chaos Resistance', kind: 'explicit', affixType: 'S' });
+    });
+
+    test('parse_trade2_fallback_text', () => {
+      assert(window.PoE2TTParser, 'PoE2TTParser is not defined');
+      const card = createEl(`
+        <div class="row">
+          <div class="itemBoxContent">
+            <div class="itemHeader magic"></div>
+            <div>Item Level: 73</div>
+            <div>Requires: Level 55, 30 Str</div>
+            <div class="explicitMod">P6 [60–80] +74 to maximum Life</div>
+            <div class="explicitMod">S3 +33% to Cold Resistance</div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assertEqual(parsed.item.rarity, 'magic');
+      assertEqual(parsed.item.corrupted, false);
+      assertEqual(parsed.item.requires, { level: 55, str: 30, dex: null, int: null });
+      assertEqual(parsed.item.modLines[0], { text: '+74 to maximum Life', kind: 'explicit', affixType: 'P' });
+      assertEqual(parsed.item.modLines[1], { text: '+33% to Cold Resistance', kind: 'explicit', affixType: 'S' });
+    });
+
+    test('parse_ignores_injected_nodes', () => {
+      assert(window.PoE2TTParser, 'PoE2TTParser is not defined');
+      const card = createEl(`
+        <div class="row">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="explicitMod"><span class="lc s">+40 to maximum Life</span></div>
+              <div class="pseudoMod" data-poe2tt="totals"><div>+40 total maximum Life</div></div>
+              <div class="explicitMod" data-poe2tt="noise">+999 to maximum Life</div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assertEqual(parsed.item.modLines.length, 1);
+      assertEqual(parsed.item.nativePseudos, []);
+    });
+
+    // --- Task 3: PoE2TTContent tests ---
+    function makeBeltAndReqCard() {
+      return createEl(`
+        <div class="row" data-id="r1">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="requirements">Requires: Level 61, 45 Dex, 45 Int</div>
+              <div class="explicitMod"><span class="lc l">P4</span><span class="lc s">+206 to Armour</span></div>
+              <div class="explicitMod"><span class="lc l">P6</span><span class="lc s">+74 to maximum Life</span></div>
+              <div class="explicitMod"><span class="lc l">S3</span><span class="lc s">+33% to Lightning Resistance</span></div>
+              <div class="explicitMod"><span class="lc l">S3</span><span class="lc s">+18% to Chaos Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    test('content_injects_totals_and_warning', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = makeBeltAndReqCard();
+      const prefs = { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+
+      const totals = card.querySelector('[data-poe2tt="totals"]');
+      assert(totals, 'totals block should be injected');
+      assert(totals.textContent.includes('+33% total to Lightning Resistance'), 'missing lightning total');
+      assert(totals.textContent.includes('2 Empty Modifiers (1P / 1S)'), 'missing empty slots');
+
+      const warn = card.querySelector('[data-poe2tt="req-warning"]');
+      assert(warn, 'req warning badge should be injected');
+      assert(warn.textContent.includes('Missing: 12 Int (Max: 33)'), 'unexpected warning: ' + warn.textContent);
+
+      const hl = card.querySelectorAll('.poe2tt-req-exceeded');
+      assertEqual(hl.length, 1, 'should highlight exactly 1 exceeded req token');
+      assert(hl[0].textContent.includes('45 Int'), 'highlighted text: ' + hl[0].textContent);
+    });
+
+    test('content_idempotent_rerun', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = makeBeltAndReqCard();
+      const prefs = { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+      window.PoE2TTContent.processCard(card, prefs);
+      assertEqual(card.querySelectorAll('[data-poe2tt="totals"]').length, 1);
+      assertEqual(card.querySelectorAll('[data-poe2tt="req-warning"]').length, 1);
+      assertEqual(card.querySelectorAll('.poe2tt-req-exceeded').length, 1);
+    });
+
+    test('content_clears_when_limits_raised', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = makeBeltAndReqCard();
+      window.PoE2TTContent.processCard(card, { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true });
+      assert(card.querySelector('[data-poe2tt="req-warning"]'), 'warning should exist initially');
+
+      window.PoE2TTContent.processCard(card, { maxStr: 100, maxDex: 100, maxInt: 100, showTotals: true, groupAllStats: true, showReqWarnings: true });
+      assertEqual(card.querySelector('[data-poe2tt="req-warning"]'), null, 'warning should be removed');
+      assertEqual(card.querySelectorAll('.poe2tt-req-exceeded').length, 0, 'highlight should be removed');
+      assertEqual(card.querySelector('.requirements').textContent, 'Requires: Level 61, 45 Dex, 45 Int');
+    });
+
+    test('content_respects_show_totals_false', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = makeBeltAndReqCard();
+      window.PoE2TTContent.processCard(card, { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: false, groupAllStats: true, showReqWarnings: true });
+      assertEqual(card.querySelector('[data-poe2tt="totals"]'), null, 'totals block should be omitted');
+      assert(card.querySelector('[data-poe2tt="req-warning"]'), 'req warning should remain active');
+    });
+
+    test('content_added_nodes_and_chunking', async () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const wrapper = createEl('<div class="resultset"></div>');
+      const c1 = makeBeltAndReqCard();
+      const c2 = makeBeltAndReqCard();
+      const injected = createEl('<div data-poe2tt="totals">ignored</div>');
+      wrapper.appendChild(c1);
+      wrapper.appendChild(c2);
+
+      const found = window.PoE2TTContent.collectCardsFromNodes([wrapper, injected]);
+      assertEqual(found.length, 2, 'collectCardsFromNodes should return only real cards');
+
+      const cards = [];
+      for (let i = 0; i < 30; i++) {
+        cards.push(makeBeltAndReqCard());
+      }
+      const chunks = [];
+      await window.PoE2TTContent.enqueueCards(cards, {
+        chunkSize: 12,
+        prefs: { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true },
+        onChunk: (count) => chunks.push(count),
+      });
+      assertEqual(chunks, [12, 12, 6], 'expected 30 cards processed in [12, 12, 6] chunks');
+      const allInjected = cards.every((c) => c.querySelectorAll('[data-poe2tt="totals"]').length === 1);
+      assert(allInjected, 'all 30 cards should have exactly one totals block');
+    });
+
+    // --- Final Review Regression Tests ---
+    test('review_no_observer_loop_on_req_warning', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = makeBeltAndReqCard();
+      const prefs = { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+      const token = card.querySelector('.poe2tt-req-exceeded');
+      assert(token, 'req highlight token must exist');
+      assert(token.hasAttribute('data-poe2tt'), 'req highlight token must carry data-poe2tt so MutationObserver ignores it');
+      assertEqual(window.PoE2TTContent.collectCardsFromNodes([token]).length, 0, 'req highlight token must be ignored by collectCardsFromNodes');
+    });
+
+    test('review_split_span_requirements_highlight', () => {
+      assert(window.PoE2TTContent, 'PoE2TTContent is not defined');
+      const card = createEl(`
+        <div class="row" data-id="split">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="requirements">Requires: Level <span class="colourDefault">61</span>, <span class="colourDefault">45</span> Dex, <span class="colourDefault">45</span> Int</div>
+              <div class="explicitMod"><span class="lc l">P4</span><span class="lc s">+74 to maximum Life</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const prefs = { maxStr: 50, maxDex: 45, maxInt: 33, showTotals: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+      const hl = card.querySelectorAll('.poe2tt-req-exceeded');
+      assertEqual(hl.length, 1, 'split-span 45 Int should be highlighted');
+      assertEqual(hl[0].textContent.replace(/\s+/g, ' ').trim(), '45 Int');
+
+      // Re-run with raised limit must restore exact text cleanly
+      window.PoE2TTContent.processCard(card, { ...prefs, maxInt: 100 });
+      assertEqual(card.querySelectorAll('.poe2tt-req-exceeded').length, 0, 'highlight should clear');
+      assertEqual(card.querySelector('.requirements').textContent.replace(/\s+/g, ' ').trim(), 'Requires: Level 61, 45 Dex, 45 Int');
+    });
+
+    test('review_unidentified_and_zero_mod_no_empty_slots', () => {
+      const zeroModCard = createEl(`
+        <div class="row">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="requirements">Requires: Level 61, 45 Dex</div>
+            </div>
+          </div>
+        </div>
+      `);
+      const p0 = window.PoE2TTParser.parseItemCard(zeroModCard);
+      const out0 = window.PoE2TTCalc.calculateTotals(p0.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(out0.emptySlots, null, '0-mod card must not claim 6 Empty Modifiers');
+
+      const unidCard = createEl(`
+        <div class="row">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="requirements">Requires: Level 61</div>
+              <div class="explicitMod"><span class="lc s">+40 to maximum Life</span></div>
+              <div class="unmet">Unidentified</div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pu = window.PoE2TTParser.parseItemCard(unidCard);
+      assertEqual(pu.item.unidentified, true, 'unidentified flag');
+      const outU = window.PoE2TTCalc.calculateTotals(pu.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(outU.emptySlots, null, 'unidentified item must omit emptySlots');
+    });
+
+    test('review_multiline_br_hybrid_mod', () => {
+      const card = createEl(`
+        <div class="row">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="explicitMod"><span class="lc l">P3</span><span class="lc s">+40 to Armour<br>+30 to maximum Life</span></div>
+              <div class="explicitMod"><span class="lc l">S2</span><span class="lc s">+20% to Fire Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      const out = window.PoE2TTCalc.calculateTotals(parsed.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+40 total to Armour'), 'armour from br mod: ' + texts.join(', '));
+      assert(texts.includes('+30 total maximum Life'), 'life from br mod: ' + texts.join(', '));
+      // Hybrid mod occupies ONLY 1 prefix slot, so rare has 1P + 1S used = 4 Empty (2P / 2S)
+      assertEqual(out.emptySlots.text, '4 Empty Modifiers (2P / 2S)', 'hybrid <br> counts as 1 affix slot');
+    });
+
+    test('review_rare_jewel_4_mod_cap', () => {
+      const card = createEl(`
+        <div class="row">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="itemHeader"><div class="itemName typeLine">Emerald</div><div class="itemName typeLine">Emerald Jewel</div></div>
+              <div class="explicitMod"><span class="lc l">P1</span><span class="lc s">+10 to Strength</span></div>
+              <div class="explicitMod"><span class="lc l">P2</span><span class="lc s">+12 to Dexterity</span></div>
+              <div class="explicitMod"><span class="lc l">S1</span><span class="lc s">+10% to Fire Resistance</span></div>
+              <div class="explicitMod"><span class="lc l">S2</span><span class="lc s">+10% to Cold Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assertEqual(parsed.item.isJewel, true, 'isJewel should be detected');
+      const out = window.PoE2TTCalc.calculateTotals(parsed.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(out.emptySlots.show, false, 'full 4-mod rare jewel should not show Empty Modifiers');
+      assertEqual(out.emptySlots.total, 0, 'full 4-mod rare jewel has 0 open slots');
+    });
+
+    test('parse_live_trade2_dragon_march', () => {
+      const card = createEl(`
+        <div class="row" data-id="e05f16">
+          <div class="middle">
+            <div class="item-popup item-popup--rare item-popup--poe2">
+              <div class="item-popup__header item-popup__header--item item-popup__header--double item-popup__header--rare">
+                <div class="item-popup__header-line">Dragon March</div>
+                <div class="item-popup__header-line">Elaborate Sandals</div>
+              </div>
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property"><span class="lc"><span>Boots</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="es" class="s lc"><span>Energy Shield</span>: <span>109</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="ilvl" class="s lc"><span>Item Level</span>: <span>67</span></span></div>
+                <div class="item-property item-popup__property item-popup__property--requirements">
+                  <span class="lc">Requires: <span data-field="lvl" class="s"><span>Level</span> <span>61</span></span>, <span data-field="int" class="s"><span>81</span> <span>Int</span></span></span>
+                </div>
+                <hr name="requirements" class="item-popup__separator">
+                <div class="item-mod item-mod--fractured item-mod--forgemarked"><span data-field="stat.fractured.stat_915769802" class="s lc"><span>+188 to Stun Threshold</span></span><span class="lc l su">S4<span class="d">&nbsp;[164—206]</span></span></div>
+                <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.stat_2250533757" class="s lc"><span>30% increased Movement Speed</span></span><span class="lc l pr">P2<span class="d">&nbsp;[30]</span></span></div>
+                <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.stat_4052037485" class="s lc"><span>+45 to maximum Energy Shield</span></span><span class="lc l pr">P2<span class="d">&nbsp;[42—47]</span></span></div>
+                <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.stat_3299347043" class="s lc"><span>+124 to maximum Life</span></span><span class="lc l pr">P2<span class="d">&nbsp;[120—139]</span></span></div>
+                <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.stat_3917489142" class="s lc"><span>15% increased Rarity of Items found</span></span><span class="lc l su">S1<span class="d">&nbsp;[15—18]</span></span></div>
+                <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.stat_2923486259" class="s lc"><span>+9% to Chaos Resistance</span></span><span class="lc l su">S5<span class="d">&nbsp;[8—11]</span></span></div>
+                <div class="item-mod item-mod--pseudo"><span data-field="stat.pseudo.pseudo_total_life" class="s lc"><span>+124 total maximum Life</span></span></div>
+                <div class="item-mod item-mod--pseudo"><span data-field="stat.pseudo.pseudo_total_chaos_resistance" class="s lc"><span>+9% total to Chaos Resistance</span></span></div>
+                <hr name="explicit" class="item-popup__separator">
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assert(parsed, 'live trade2 card should parse');
+      assertEqual(parsed.item.rarity, 'rare', 'live rarity');
+      assertEqual(parsed.item.requires, { level: 61, str: null, dex: null, int: 81 }, 'live requires');
+      assertEqual(parsed.item.modLines.length, 6, 'live modLines count');
+      assertEqual(parsed.item.modLines[0], { text: '+188 to Stun Threshold', kind: 'fractured', affixType: 'S' }, 'fractured mod');
+      assertEqual(parsed.item.nativePseudos, ['+124 total maximum Life', '+9% total to Chaos Resistance'], 'native pseudos');
+
+      const prefs = { maxStr: 100, maxDex: 100, maxInt: 71, showTotals: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+      const totals = card.querySelector('[data-poe2tt="totals"]');
+      assert(totals, 'totals block should be injected into live card');
+      assert(!totals.textContent.includes('+45 total to maximum Energy Shield'), 'local ES already baked into header Energy Shield: 109');
+      assert(totals.textContent.includes('30% total increased Movement Speed'), 'MS extended: ' + totals.textContent);
+      assert(totals.textContent.includes('15% total increased Rarity of Items found'), 'Rarity extended: ' + totals.textContent);
+      assert(!totals.textContent.includes('+124 total maximum Life'), 'native Life pseudo should not duplicate');
+      assert(!totals.textContent.includes('+9% total to Chaos Resistance'), 'native Chaos Res pseudo should not duplicate');
+      assert(!totals.textContent.includes('Empty Modifier'), 'full 6-mod rare should not show empty modifiers');
+      assert(!totals.classList.contains('poe2tt-totals--separated'), 'should merge seamlessly when native pseudos exist');
+      assert(totals.querySelector('.item-mod.item-mod--pseudo .s.lc'), 'injected line should use native pseudo markup');
+
+      const warn = card.querySelector('[data-poe2tt="req-warning"]');
+      assert(warn && warn.textContent.includes('Missing: 10 Int (Max: 71)'), 'live req warning');
+      const hl = card.querySelectorAll('.poe2tt-req-exceeded');
+      assertEqual(hl.length, 1, 'live 81 Int highlight');
+      assertEqual(hl[0].textContent.replace(/\s+/g, ' ').trim(), '81 Int');
+    });
+
+    test('parse_live_trade2_belt_and_jewel_bem', () => {
+      const jewel = createEl(`
+        <div class="row" data-id="j1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Ruby Shard</div>
+              <div class="item-popup__header-line">Ruby Jewel</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.a" class="s lc"><span>+10 to Strength</span></span><span class="lc l pr">P1</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.b" class="s lc"><span>+10% to Fire Resistance</span></span><span class="lc l su">S1</span></div>
+              <div class="item-mod item-mod--rune"><span data-field="stat.rune.c" class="s lc"><span>+12% to Lightning Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(jewel);
+      assertEqual(parsed.item.rarity, 'rare');
+      assertEqual(parsed.item.isJewel, true);
+      assertEqual(parsed.item.modLines.length, 3);
+      assertEqual(parsed.item.modLines[2].kind, 'rune');
+      const out = window.PoE2TTCalc.calculateTotals(parsed.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(out.emptySlots.text, '2 Empty Modifiers (1P / 1S)');
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+22% total Elemental Resistance'), 'ele res: ' + texts.join(', '));
+    });
+
+    // --- Variante A tests: Extended stats & universal template matcher ---
+    test('rage_sole_screenshot_item', () => {
+      const card = createEl(`
+        <div class="row" data-id="rs1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Rage Sole</div>
+              <div class="item-popup__header-line">Studded Sandals</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property item-popup__property--requirements">
+                <span class="lc">Requires: <span data-field="lvl" class="s"><span>Level</span> <span>54</span></span>, <span data-field="int" class="s"><span>72</span> <span>Int</span></span></span>
+              </div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.ms" class="s lc"><span>10% increased Movement Speed</span></span><span class="lc l pr">P6</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.es" class="s lc"><span>+28 to maximum Energy Shield</span></span><span class="lc l pr">P5</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.life" class="s lc"><span>+148 to maximum Life</span></span><span class="lc l pr">P1</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.rar" class="s lc"><span>18% increased Rarity of Items found</span></span><span class="lc l su">S1</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.cr" class="s lc"><span>+10% to Chaos Resistance</span></span><span class="lc l su">S5</span></div>
+              <div class="item-mod item-mod--explicit"><span data-field="stat.explicit.regen" class="s lc"><span>2.4 Life Regeneration per second</span></span><span class="lc l su">S7</span></div>
+              <div class="item-mod item-mod--pseudo"><span data-field="stat.pseudo.pseudo_total_life" class="s lc"><span>+148 total maximum Life</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span data-field="stat.pseudo.pseudo_total_chaos_resistance" class="s lc"><span>+10% total to Chaos Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const prefs = { maxStr: 100, maxDex: 100, maxInt: 71, showTotals: true, showExtendedStats: true, groupAllStats: true, showReqWarnings: true };
+      window.PoE2TTContent.processCard(card, prefs);
+      const totals = card.querySelector('[data-poe2tt="totals"]');
+      assert(totals, 'totals block should be injected');
+      const text = totals.textContent;
+      assert(text.includes('+28 total to maximum Energy Shield'), 'missing ES: ' + text);
+      assert(text.includes('10% total increased Movement Speed'), 'missing MS: ' + text);
+      assert(text.includes('18% total increased Rarity of Items found'), 'missing Rarity: ' + text);
+      assert(text.includes('2.4 total Life Regeneration per second'), 'missing Life Regen: ' + text);
+      assert(!text.includes('+148 total maximum Life'), 'native Life should not duplicate');
+      assert(!text.includes('+10% total to Chaos Resistance'), 'native Chaos Res should not duplicate');
+      const warn = card.querySelector('[data-poe2tt="req-warning"]');
+      assert(warn && warn.textContent.includes('Missing: 1 Int (Max: 71)'), 'req warning');
+    });
+
+    test('template_matcher_universal_formats', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 60, str: null, dex: null, int: null },
+        modLines: [
+          { text: 'Adds 12 to 18 Cold Damage', kind: 'explicit', affixType: 'P' },
+          { text: 'Adds 5 to 10 Cold Damage', kind: 'rune', affixType: null },
+          { text: 'Gain 15% of Damage as Extra Cold Damage', kind: 'explicit', affixType: 'P' },
+          { text: 'Gain 10% of Damage as Extra Cold Damage', kind: 'enchant', affixType: null },
+          { text: 'Damage Penetrates 12% Fire Resistance', kind: 'explicit', affixType: 'S' },
+          { text: '15% reduced Flask Charges used', kind: 'implicit', affixType: null },
+          { text: '10% reduced Flask Charges used', kind: 'explicit', affixType: 'S' },
+          { text: '12% chance to Blind Enemies on Hit', kind: 'explicit', affixType: 'S' },
+          { text: '8% chance to Blind Enemies on Hit', kind: 'rune', affixType: null },
+          { text: '+2 to Level of all Cold Spell Skills', kind: 'explicit', affixType: 'P' },
+          { text: '15% faster start of Energy Shield Recharge', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('Adds 17 to 28 Cold Damage (total)'), 'range sum: ' + texts.join(' | '));
+      assert(texts.includes('Gain 25% of Damage as Extra Cold Damage (total)'), 'extra dmg sum: ' + texts.join(' | '));
+      assert(texts.includes('Damage Penetrates 12% Fire Resistance (total)'), 'pen extended 1x: ' + texts.join(' | '));
+      assert(texts.includes('25% total reduced Flask Charges used'), 'reduced 2x sum: ' + texts.join(' | '));
+      assert(texts.includes('20% total chance to Blind Enemies on Hit'), 'blind 2x sum: ' + texts.join(' | '));
+      assert(texts.includes('+2 total to Level of all Cold Spell Skills'), 'skill level 1x: ' + texts.join(' | '));
+      assert(texts.includes('15% total faster start of Energy Shield Recharge'), 'es recharge 1x: ' + texts.join(' | '));
+    });
+
+    test('template_matcher_multinum_guard', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 60, str: null, dex: null, int: null },
+        modLines: [
+          { text: 'Abysses have a 10% chance to contain 4 additional Pits', kind: 'explicit', affixType: 'P' },
+          { text: 'Abysses have a 15% chance to contain 4 additional Pits', kind: 'explicit', affixType: 'P' },
+          { text: '1% increased Energy Shield Recharge Rate per 10 maximum Runic Ward', kind: 'explicit', affixType: 'S' },
+          { text: '1% increased Energy Shield Recharge Rate per 15 maximum Runic Ward', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(out.totalLines.length, 0, 'unrelated multi-number lines must not be mis-summed');
+    });
+
+    test('show_extended_stats_toggle_off', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 54, str: null, dex: null, int: null },
+        modLines: [
+          { text: '10% increased Movement Speed', kind: 'explicit', affixType: 'P' },
+          { text: '+28 to maximum Energy Shield', kind: 'explicit', affixType: 'P' },
+          { text: '18% increased Rarity of Items found', kind: 'explicit', affixType: 'S' },
+          { text: '2.4 Life Regeneration per second', kind: 'explicit', affixType: 'S' },
+          { text: '12% increased Armour', kind: 'explicit', affixType: 'P' },
+          { text: '18% increased Armour', kind: 'rune', affixType: null },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, {
+        ...window.PoE2TTCalc.DEFAULT_PREFS,
+        showExtendedStats: false,
+        groupAllStats: true,
+      });
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+28 total to maximum Energy Shield'), 'core ES stays');
+      assert(texts.includes('30% total increased Armour'), '2x Armour stays via groupAllStats');
+      assert(!texts.some((t) => /Movement Speed/i.test(t)), '1x MS hidden');
+      assert(!texts.some((t) => /Rarity/i.test(t)), '1x Rarity hidden');
+      assert(!texts.some((t) => /Life Regeneration/i.test(t)), '1x Life Regen hidden');
+    });
+
+    test('local_defences_suppressed_on_armour_kept_on_jewellery', () => {
+      const armourCard = createEl(`
+        <div class="row" data-id="ev1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Gale Coat</div>
+              <div class="item-popup__header-line">Leather Jacket</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+              <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion</span>: <span>1246</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>100% increased Evasion Rating</span></span><span class="lc l pr">P1</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+120 to Evasion Rating</span></span><span class="lc l pr">P2</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>50% increased Armour and Evasion</span></span><span class="lc l pr">P3</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+12 to Intelligence</span></span><span class="lc l su">S1</span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+12 total to Intelligence</span></span></div>
+              <div class="unmet">Corrupted</div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pArmour = window.PoE2TTParser.parseItemCard(armourCard);
+      assertEqual(pArmour.item.isJewellery, false, 'body armour is not jewellery');
+      assertEqual(pArmour.item.localDefences.evasion, true, 'body armour has local evasion');
+      const outArmour = window.PoE2TTCalc.calculateTotals(pArmour.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const aTexts = outArmour.totalLines.map((l) => l.text);
+      assert(!aTexts.some((t) => /Evasion/i.test(t)), 'local Evasion mods must be hidden: ' + aTexts.join(' | '));
+      assert(!aTexts.some((t) => /Armour and Evasion/i.test(t)), 'hybrid local Evasion mod must be hidden: ' + aTexts.join(' | '));
+      assert(aTexts.includes('+24 total maximum Mana'), 'mana from int kept');
+      assert(aTexts.includes('+12 total Attributes'), 'attrs kept');
+
+      const ringCard = createEl(`
+        <div class="row" data-id="ring1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Spirit Loop</div>
+              <div class="item-popup__header-line">Ruby Ring</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property"><span class="lc"><span>Ring</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>20% increased Evasion Rating</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+35 to maximum Energy Shield</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>15% increased Armour</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pRing = window.PoE2TTParser.parseItemCard(ringCard);
+      assertEqual(pRing.item.isJewellery, true, 'ring is jewellery');
+      const rTexts = window.PoE2TTCalc.calculateTotals(pRing.item, window.PoE2TTCalc.DEFAULT_PREFS).totalLines.map((l) => l.text);
+      assert(rTexts.includes('20% total increased Evasion Rating'), 'ring keeps % Evasion');
+      assert(rTexts.includes('+35 total to maximum Energy Shield'), 'ring keeps flat ES');
+      assert(rTexts.includes('15% total increased Armour'), 'ring keeps % Armour');
+
+      const amuletCard = createEl(`
+        <div class="row" data-id="amu1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Solar Charm</div>
+              <div class="item-popup__header-line">Gold Amulet</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property"><span class="lc"><span>Amulet</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>25% increased Energy Shield</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+50 to Armour</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pAmu = window.PoE2TTParser.parseItemCard(amuletCard);
+      assertEqual(pAmu.item.isJewellery, true, 'amulet is jewellery');
+      const amuTexts = window.PoE2TTCalc.calculateTotals(pAmu.item, window.PoE2TTCalc.DEFAULT_PREFS).totalLines.map((l) => l.text);
+      assert(amuTexts.includes('25% total increased Energy Shield'), 'amulet keeps % ES');
+      assert(amuTexts.includes('+50 total to Armour'), 'amulet keeps flat Armour');
+    });
+
+    test('seamless_pseudo_merge_and_separator_class', () => {
+      const withNative = createEl(`
+        <div class="row">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+20 to Intelligence</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+20 total to Intelligence</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      window.PoE2TTContent.processCard(withNative, window.PoE2TTCalc.DEFAULT_PREFS);
+      const t1 = withNative.querySelector('[data-poe2tt="totals"]');
+      assert(t1 && !t1.classList.contains('poe2tt-totals--separated'), 'no separator when native pseudos exist');
+      assert(t1.querySelectorAll('.item-mod.item-mod--pseudo .s.lc').length >= 1, 'native pseudo markup used');
+
+      const withoutNative = createEl(`
+        <div class="row">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+20 to Intelligence</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      window.PoE2TTContent.processCard(withoutNative, window.PoE2TTCalc.DEFAULT_PREFS);
+      const t2 = withoutNative.querySelector('[data-poe2tt="totals"]');
+      assert(t2 && t2.classList.contains('poe2tt-totals--separated'), 'separator shown when no native pseudos exist');
+    });
+
+    test('click_to_sort_cycles_desc_asc_reset_and_native_values', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const makeCard = (id, modsHtml, pseudosHtml) => createEl(`
+        <div class="row" data-id="${id}">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              ${modsHtml}
+              ${pseudosHtml || ''}
+            </div>
+          </div>
+        </div>
+      `);
+
+      const rA = makeCard('A', '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+24 to maximum Mana</span></span></div>');
+      const rB = makeCard(
+        'B',
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+80 to maximum Mana</span></span></div>',
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+80 total maximum Mana</span></span></div>'
+      );
+      const rC = makeCard('C', '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+20% to Fire Resistance</span></span></div>');
+      const rD = makeCard('D', '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+50 to maximum Mana</span></span></div>');
+
+      [rA, rB, rC, rD].forEach((r) => container.appendChild(r));
+      window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+
+      const getOrder = () => Array.from(container.children).map((el) => el.getAttribute('data-id'));
+      const manaLine = rA.querySelector('[data-poe2tt-sort-key="mana"]');
+      assert(manaLine, 'mana line should be sortable');
+
+      const fakeEvent = () => ({
+        target: manaLine.querySelector('.s.lc > span'),
+        preventDefault() {},
+        stopPropagation() {},
+      });
+
+      // 1st click: desc (native B=80 > D=50 > A=24, missing C last)
+      window.PoE2TTContent.handleSortClick(fakeEvent());
+      assertEqual(getOrder(), ['B', 'D', 'A', 'C'], 'desc order with native mana included');
+      assert(manaLine.getAttribute('data-poe2tt-sort-active') === 'desc', 'desc active attr');
+      assert(manaLine.querySelector('.poe2tt-sort-arrow').textContent === '\u25BC', 'down arrow');
+
+      // 2nd click: asc (A=24 < D=50 < B=80, missing C still last)
+      window.PoE2TTContent.handleSortClick(fakeEvent());
+      assertEqual(getOrder(), ['A', 'D', 'B', 'C'], 'asc order');
+      assert(manaLine.querySelector('.poe2tt-sort-arrow').textContent === '\u25B2', 'up arrow');
+
+      // 3rd click: reset original order
+      window.PoE2TTContent.handleSortClick(fakeEvent());
+      assertEqual(getOrder(), ['A', 'B', 'C', 'D'], 'reset original order');
+      assertEqual(container.querySelectorAll('.poe2tt-sort-arrow').length, 0, 'arrows cleared on reset');
+    });
+
+    test('click_to_sort_empty_slots_and_triple_local_defence_suppressed', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const armourFull = createEl(`
+        <div class="row" data-id="full">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+              <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion Rating</span>: <span>1111</span></span></div>
+              <div class="item-mod item-mod--rune"><span class="s lc"><span>36% increased Armour, Evasion and Energy Shield</span></span></div>
+              <div class="item-mod item-mod--rune"><span class="s lc"><span>18% increased Armour, Evasion and Energy Shield</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+100 to maximum Life</span></span><span class="lc l pr">P1</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10% to Fire Resistance</span></span><span class="lc l su">S1</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10% to Cold Resistance</span></span><span class="lc l su">S2</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10% to Lightning Resistance</span></span><span class="lc l su">S3</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10 to Strength</span></span><span class="lc l pr">P2</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10 to Dexterity</span></span><span class="lc l pr">P3</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const armourOpen = createEl(`
+        <div class="row" data-id="open">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+100 to maximum Life</span></span><span class="lc l pr">P1</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10% to Fire Resistance</span></span><span class="lc l su">S1</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(armourFull);
+      container.appendChild(armourOpen);
+      window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+
+      assert(!armourFull.textContent.includes('Armour, Evasion and Energy Shield (total)'), 'triple local defence suppressed');
+      assert(!armourFull.querySelector('[data-poe2tt="totals"]').textContent.includes('Armour, Evasion and Energy Shield'), 'triple local defence not emitted even at 2x');
+
+      const emptyLine = armourOpen.querySelector('[data-poe2tt-sort-key="emptySlots"]');
+      assert(emptyLine, 'emptySlots line should be sortable');
+      window.PoE2TTContent.handleSortClick({ target: emptyLine, preventDefault() {}, stopPropagation() {} });
+      assertEqual(
+        Array.from(container.children).map((el) => el.getAttribute('data-id')),
+        ['open', 'full'],
+        'open (4 empty) sorts above full (0 empty)'
+      );
+      window.PoE2TTSorter.resetSort(container);
+    });
+
+    test('multi_stat_combines_native_and_extension_stats', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const makeCard = (id, modsHtml, pseudosHtml) => createEl(`
+        <div class="row" data-id="${id}">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              ${modsHtml}
+              ${pseudosHtml || ''}
+            </div>
+          </div>
+        </div>
+      `);
+
+      // A: Life=100 (native), EleRes=50 (native), MS=30 (ours) -> 3/3 (avg = (0.5 + 0.5 + 1.0)/3 = 67%)
+      const rA = makeCard(
+        'A',
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+100 to maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+50% to Fire Resistance</span></span></div>' +
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>30% increased Movement Speed</span></span></div>',
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+100 total maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+50% total Elemental Resistance</span></span></div>'
+      );
+      // B: Life=200 (native), EleRes=100 (native), no MS -> 2/3 (avg = (1.0 + 1.0 + 0)/3 = 67%, but 2/3 < 3/3!)
+      const rB = makeCard(
+        'B',
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+200 to maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+100% to Fire Resistance</span></span></div>',
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+200 total maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+100% total Elemental Resistance</span></span></div>'
+      );
+      // C: Life=180 (native), EleRes=80 (native), MS=20 (ours) -> 3/3 (avg = (0.9 + 0.8 + 0.667)/3 = 79% -> #1!)
+      const rC = makeCard(
+        'C',
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+180 to maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>+80% to Fire Resistance</span></span></div>' +
+        '<div class="item-mod item-mod--explicit"><span class="s lc"><span>20% increased Movement Speed</span></span></div>',
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+180 total maximum Life</span></span></div>' +
+        '<div class="item-mod item-mod--pseudo"><span class="s lc"><span>+80% total Elemental Resistance</span></span></div>'
+      );
+
+      [rA, rB, rC].forEach((r) => container.appendChild(r));
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        const getOrder = () => Array.from(container.children).map((el) => el.getAttribute('data-id'));
+
+        const nativeLife = rA.querySelector('.item-mod--pseudo:not([data-poe2tt])');
+        const nativeEle = rA.querySelectorAll('.item-mod--pseudo')[1];
+        const ourMS = rA.querySelector('[data-poe2tt-sort-key*="movement speed"]');
+        assert(nativeLife && nativeEle && ourMS, 'all target lines must exist');
+
+        let prevented = 0;
+        const clickWith = (target, mods) => window.PoE2TTSorter.handleSortClick({
+          target,
+          ctrlKey: Boolean(mods.ctrl),
+          shiftKey: Boolean(mods.shift),
+          metaKey: false,
+          preventDefault() { prevented += 1; },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+
+        // Ctrl+Click native Life, Shift+Click native EleRes, Ctrl+Click our MS
+        assert(clickWith(nativeLife.querySelector('.s.lc > span'), { ctrl: true }), 'native life ctrl+click handled');
+        assertEqual(getOrder(), ['A', 'B', 'C'], 'order stays frozen while holding Ctrl');
+        assert(clickWith(nativeEle.querySelector('.s.lc > span'), { shift: true }), 'native ele shift+click handled');
+        assertEqual(getOrder(), ['A', 'B', 'C'], 'order stays frozen while holding Shift');
+        assert(clickWith(ourMS.querySelector('.s.lc > span'), { ctrl: true }), 'our MS ctrl+click handled');
+        assertEqual(prevented, 3, 'all 3 multi-clicks prevented native navigation');
+        assertEqual(getOrder(), ['A', 'B', 'C'], 'order still frozen before releasing modifier key');
+
+        const pendingBar = document.querySelector('[data-poe2tt="sort-bar"]');
+        assert(pendingBar && pendingBar.textContent.includes('release'), 'sort bar prompts to release key');
+        assertEqual(container.querySelectorAll('[data-poe2tt="score-badge"]').length, 0, 'no score badges yet while selecting');
+
+        // Releasing Shift while Ctrl is still held must NOT reorder yet
+        assertEqual(window.PoE2TTSorter.handleKeyUp({ key: 'Shift', ctrlKey: true, shiftKey: false, metaKey: false }), false, 'waits while Ctrl still held');
+        assertEqual(getOrder(), ['A', 'B', 'C'], 'still frozen while Ctrl still held');
+
+        // Releasing Ctrl triggers reorder + badges
+        assert(window.PoE2TTSorter.handleKeyUp({ key: 'Control', ctrlKey: false, shiftKey: false, metaKey: false }), 'flushes on Control keyup');
+        assertEqual(getOrder(), ['C', 'A', 'B'], '3/3 C(79%) > 3/3 A(67%) > 2/3 B');
+        const bar = document.querySelector('[data-poe2tt="sort-bar"]');
+        assert(bar, 'sort bar should render');
+        assertEqual(bar.querySelectorAll('.poe2tt-sort-chip').length, 3, '3 stat chips in sort bar');
+        assert(!bar.textContent.includes('release'), 'pending prompt cleared after release');
+        assert(rC.querySelector('[data-poe2tt="score-badge"]').textContent.includes('3/3'), 'C badge shows 3/3');
+        assert(rC.querySelector('[data-poe2tt="score-badge"]').textContent.includes('78.9%'), 'C badge shows 1 decimal: ' + rC.querySelector('[data-poe2tt="score-badge"]').textContent);
+        assert(rB.querySelector('[data-poe2tt="score-badge"]').textContent.includes('2/3'), 'B badge shows 2/3');
+
+        // Normal click on native pseudo line must NOT be intercepted
+        let nativePrevented = false;
+        const normalRes = window.PoE2TTSorter.handleSortClick({
+          target: nativeLife.querySelector('.s.lc > span'),
+          ctrlKey: false,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() { nativePrevented = true; },
+          stopPropagation() {},
+        });
+        assertEqual(normalRes, false, 'normal click on native pseudo not intercepted');
+        assertEqual(nativePrevented, false, 'normal click on native pseudo not prevented');
+
+        // Remove chip via button or reset restores original order & clears UI
+        window.PoE2TTSorter.resetSort(container);
+        assertEqual(getOrder(), ['A', 'B', 'C'], 'reset restores original order');
+        assertEqual(document.querySelector('[data-poe2tt="sort-bar"]'), null, 'sort bar removed on reset');
+        assertEqual(container.querySelectorAll('[data-poe2tt="score-badge"]').length, 0, 'score badges removed on reset');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('multi_stat_handles_unknown_native_pseudo_stat', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const r1 = createEl(`
+        <div class="row" data-id="x1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+18% total custom Trade Stat</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const r2 = createEl(`
+        <div class="row" data-id="x2">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+10 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+42% total custom Trade Stat</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(r1);
+      container.appendChild(r2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        const customNative = r1.querySelector('.item-mod--pseudo:not([data-poe2tt])');
+        window.PoE2TTSorter.handleSortClick({
+          target: customNative,
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(
+          Array.from(container.children).map((el) => el.getAttribute('data-id')),
+          ['x1', 'x2'],
+          'stays frozen while Ctrl is held'
+        );
+        window.PoE2TTSorter.handleKeyUp({ key: 'Control', ctrlKey: false, shiftKey: false, metaKey: false });
+        assertEqual(
+          Array.from(container.children).map((el) => el.getAttribute('data-id')),
+          ['x2', 'x1'],
+          'unknown native pseudo sorts higher value first (42 > 18) after Ctrl release'
+        );
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('multi_stat_unrounded_tiebreak_and_one_decimal', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const r1 = createEl(`
+        <div class="row" data-id="i1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+33% to Cold Resistance</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+50% to Fire Resistance</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+18% to Chaos Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const r2 = createEl(`
+        <div class="row" data-id="i2">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+52% to Cold Resistance</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+41% to Fire Resistance</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+15% to Chaos Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(r1);
+      container.appendChild(r2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        window.PoE2TTSorter.toggleMultiKey(container, 'coldRes', { deferReorder: true });
+        window.PoE2TTSorter.toggleMultiKey(container, 'fireRes', { deferReorder: true });
+        window.PoE2TTSorter.toggleMultiKey(container, 'chaosRes', { deferReorder: true });
+        window.PoE2TTSorter.flushPendingMultiSort();
+
+        assertEqual(
+          Array.from(container.children).map((el) => el.getAttribute('data-id')),
+          ['i2', 'i1'],
+          '88.44% (i2) must sort above 87.82% (i1)'
+        );
+        assert(r2.querySelector('[data-poe2tt="score-badge"]').textContent.includes('88.4%'), 'i2 badge 88.4%');
+        assert(r1.querySelector('[data-poe2tt="score-badge"]').textContent.includes('87.8%'), 'i1 badge 87.8%');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('mainstat_bottom_q20_evasion_selectable_in_multisort', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const c1 = createEl(`
+        <div class="row" data-id="e1">
+          <div class="middle">
+            <div class="item-popup item-popup--rare item-popup--poe2">
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion Rating</span>: <span>1000</span></span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc"><span>+200 to maximum Life</span></span></div>
+                <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+200 total maximum Life</span></span></div>
+              </div>
+            </div>
+            <div class="property"><span>Evasion: 1246</span></div>
+          </div>
+        </div>
+      `);
+      const c2 = createEl(`
+        <div class="row" data-id="e2">
+          <div class="middle">
+            <div class="item-popup item-popup--rare item-popup--poe2">
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion Rating</span>: <span>1111</span></span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc"><span>+200 to maximum Life</span></span></div>
+                <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+200 total maximum Life</span></span></div>
+              </div>
+            </div>
+            <div class="property"><span>Evasion: 1333</span></div>
+          </div>
+        </div>
+      `);
+      container.appendChild(c1);
+      container.appendChild(c2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        const bottomEv1 = c1.querySelector('.property span[data-poe2tt-mainstat-key="mainEvasion"]');
+        assert(bottomEv1, 'bottom Q20 Evasion box must be tagged as mainstat');
+        assertEqual(bottomEv1.getAttribute('data-poe2tt-mainstat-value'), '1246', 'stores Q20 value 1246');
+        const bottomEv2 = c2.querySelector('.property span[data-poe2tt-mainstat-key="mainEvasion"]');
+        assertEqual(bottomEv2.getAttribute('data-poe2tt-mainstat-value'), '1333', 'stores Q20 value 1333');
+
+        // Normal click on bottom mainstat must stay native (not intercepted)
+        let normalPrevented = false;
+        assertEqual(
+          window.PoE2TTSorter.handleSortClick({
+            target: bottomEv1,
+            ctrlKey: false,
+            shiftKey: false,
+            metaKey: false,
+            preventDefault() { normalPrevented = true; },
+            stopPropagation() {},
+          }),
+          false,
+          'normal click on mainstat stays native'
+        );
+        assertEqual(normalPrevented, false, 'normal click not prevented');
+
+        // Ctrl+Click bottom Evasion + Ctrl+Click native Life -> release Control
+        window.PoE2TTSorter.handleSortClick({
+          target: bottomEv1,
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        window.PoE2TTSorter.handleSortClick({
+          target: c1.querySelector('.item-mod--pseudo:not([data-poe2tt])'),
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(
+          Array.from(container.children).map((el) => el.getAttribute('data-id')),
+          ['e1', 'e2'],
+          'frozen while holding Ctrl'
+        );
+        window.PoE2TTSorter.handleKeyUp({ key: 'Control', ctrlKey: false, shiftKey: false, metaKey: false });
+        assertEqual(
+          Array.from(container.children).map((el) => el.getAttribute('data-id')),
+          ['e2', 'e1'],
+          'e2 (Q20 Evasion 1333) sorts above e1 (1246)'
+        );
+
+        const mainChip = document.querySelector('.poe2tt-sort-chip--main');
+        assert(mainChip && mainChip.textContent.includes('Evasion') && mainChip.textContent.includes('\u25C6'), 'mainstat chip distinctly marked with diamond');
+        assertEqual(bottomEv1.getAttribute('data-poe2tt-sort-active'), 'multi', 'active highlight applied to mainstat');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('ctrl_click_weights_and_ctrl_right_click_removes', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const w1 = createEl(`
+        <div class="row" data-id="w1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+200 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+50% to Fire Resistance</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+200 total maximum Life</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+50% total Elemental Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const w2 = createEl(`
+        <div class="row" data-id="w2">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+100 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+100% to Fire Resistance</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+100 total maximum Life</span></span></div>
+              <div class="item-mod item-mod--pseudo"><span class="s lc"><span>+100% total Elemental Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      container.appendChild(w1);
+      container.appendChild(w2);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        const getOrder = () => Array.from(container.children).map((el) => el.getAttribute('data-id'));
+        const nativeLife = w1.querySelectorAll('.item-mod--pseudo:not([data-poe2tt])')[0];
+        const nativeEle = w1.querySelectorAll('.item-mod--pseudo:not([data-poe2tt])')[1];
+
+        const ctrlClick = (target) => window.PoE2TTSorter.handleSortClick({
+          target,
+          button: 0,
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        const releaseCtrl = () => window.PoE2TTSorter.handleKeyUp({
+          key: 'Control',
+          ctrlKey: false,
+          shiftKey: false,
+          metaKey: false,
+        });
+
+        // 1x Life + 1x EleRes -> tie at 75.0%, preserves ['w1', 'w2']
+        assert(ctrlClick(nativeLife.querySelector('.s.lc > span')), 'life 1st ctrl+click');
+        assert(ctrlClick(nativeEle.querySelector('.s.lc > span')), 'ele 1st ctrl+click');
+        assert(releaseCtrl(), 'release ctrl sorts');
+        assertEqual(getOrder(), ['w1', 'w2'], 'tie keeps original order');
+        assert(w1.querySelector('[data-poe2tt="score-badge"]').textContent.includes('75.0%'), 'w1 75.0%');
+
+        // 2nd Ctrl+Click on native Life -> weight becomes 2 (must NOT remove or corrupt key)
+        assert(ctrlClick(nativeLife.querySelector('.s.lc > span')), 'life 2nd ctrl+click increments weight');
+        assertEqual(window.PoE2TTSorter.getState().multiWeights.life, 2, 'life weight is 2');
+        assert(releaseCtrl(), 'release ctrl re-sorts weighted');
+        assert(w1.querySelector('[data-poe2tt="score-badge"]').textContent.includes('83.3%'), 'w1 weighted 83.3%: ' + w1.querySelector('[data-poe2tt="score-badge"]').textContent);
+        assert(w2.querySelector('[data-poe2tt="score-badge"]').textContent.includes('66.7%'), 'w2 weighted 66.7%');
+
+        const lifeBadge = nativeLife.querySelector('[data-poe2tt="sort-weight"]');
+        assert(lifeBadge && lifeBadge.textContent === '\u00D72', 'line displays ×2 badge');
+        const weightedChip = document.querySelector('.poe2tt-sort-chip--weighted');
+        assert(weightedChip && weightedChip.textContent.includes('\u00D72'), 'chip displays ×2');
+
+        // Click native Life a 3rd time (with badge present) -> weight 3, still same key!
+        assert(ctrlClick(nativeLife.querySelector('.s.lc > span')), 'life 3rd ctrl+click keeps same key');
+        assertEqual(window.PoE2TTSorter.getState().multiKeys.length, 2, 'still only 2 unique keys');
+        assertEqual(window.PoE2TTSorter.getState().multiWeights.life, 3, 'life weight is 3');
+
+        // Push EleRes to weight 4 so w2 overtakes w1: w2=(0.5*3+1*4)/7=78.6% vs w1=(1*3+0.5*4)/7=71.4%
+        ctrlClick(nativeEle.querySelector('.s.lc > span'));
+        ctrlClick(nativeEle.querySelector('.s.lc > span'));
+        ctrlClick(nativeEle.querySelector('.s.lc > span'));
+        assertEqual(window.PoE2TTSorter.getState().multiWeights.eleRes, 4, 'eleRes weight is 4');
+        releaseCtrl();
+        assertEqual(getOrder(), ['w2', 'w1'], 'weighted EleRes flips order to w2 > w1');
+
+        // Normal right-click (no Ctrl) must NOT be intercepted
+        let normalCtxPrevented = false;
+        const normalCtx = window.PoE2TTSorter.handleContextMenu({
+          target: nativeEle.querySelector('.s.lc > span'),
+          ctrlKey: false,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() { normalCtxPrevented = true; },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(normalCtx, false, 'normal right-click untouched');
+        assertEqual(normalCtxPrevented, false, 'normal contextmenu not prevented');
+
+        // Ctrl+Right-Click removes EleRes directly (even at weight 4) and suppresses menu
+        let ctrlCtxPrevented = false;
+        const ctrlCtx = window.PoE2TTSorter.handleContextMenu({
+          target: nativeEle.querySelector('.s.lc > span'),
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() { ctrlCtxPrevented = true; },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(ctrlCtx, true, 'ctrl+right-click handled');
+        assertEqual(ctrlCtxPrevented, true, 'contextmenu suppressed on ctrl+right-click');
+        assertEqual(window.PoE2TTSorter.getState().multiKeys, ['life'], 'eleRes removed directly');
+        releaseCtrl();
+        assertEqual(getOrder(), ['w1', 'w2'], 'remaining Life sorts w1 > w2');
+
+        // Ctrl+Right-Click on last remaining stat resets everything
+        window.PoE2TTSorter.handleContextMenu({
+          target: nativeLife.querySelector('.s.lc > span'),
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(window.PoE2TTSorter.getState().mode, null, 'removing last stat resets sort mode');
+        assertEqual(document.querySelector('[data-poe2tt="sort-bar"]'), null, 'sort bar removed');
+        assertEqual(container.querySelectorAll('[data-poe2tt="sort-weight"]').length, 0, 'weight badges cleared');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('ctrl_right_click_single_sort_and_mainstat_weighting', () => {
+      const container = createEl('<div class="resultset"></div>');
+      const m1 = createEl(`
+        <div class="row" data-id="m1">
+          <div class="middle">
+            <div class="item-popup item-popup--rare item-popup--poe2">
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion Rating</span>: <span>1000</span></span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc"><span>+200 to maximum Life</span></span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc"><span>+20% to Fire Resistance</span></span></div>
+              </div>
+            </div>
+            <div class="property"><span>Evasion: 1500</span></div>
+          </div>
+        </div>
+      `);
+      const m2 = createEl(`
+        <div class="row" data-id="m2">
+          <div class="middle">
+            <div class="item-popup item-popup--rare item-popup--poe2">
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property"><span class="lc"><span>Body Armour</span></span></div>
+                <div class="item-property item-popup__property"><span data-field="evasion" class="s lc"><span>Evasion Rating</span>: <span>750</span></span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc"><span>+100 to maximum Life</span></span></div>
+              </div>
+            </div>
+            <div class="property"><span>Evasion: 1000</span></div>
+          </div>
+        </div>
+      `);
+      container.appendChild(m2);
+      container.appendChild(m1);
+      document.body.appendChild(container);
+      try {
+        window.PoE2TTContent.processAll(container, window.PoE2TTCalc.DEFAULT_PREFS);
+        const getOrder = () => Array.from(container.children).map((el) => el.getAttribute('data-id'));
+        const lifeLine = m1.querySelector('[data-poe2tt-sort-key="life"]');
+        const evEl = m1.querySelector('.property span[data-poe2tt-mainstat-key="mainEvasion"]');
+        assert(lifeLine && evEl, 'targets must exist');
+
+        // Normal click sorts single descending, then Ctrl+Right-Click resets single sort
+        window.PoE2TTSorter.handleSortClick({ target: lifeLine, button: 0, preventDefault() {}, stopPropagation() {} });
+        assertEqual(window.PoE2TTSorter.getState().mode, 'single', 'single mode active');
+        assertEqual(getOrder(), ['m1', 'm2'], 'm1 life 200 > m2 life 100');
+        assert(
+          window.PoE2TTSorter.handleContextMenu({
+            target: lifeLine,
+            ctrlKey: true,
+            shiftKey: false,
+            metaKey: false,
+            preventDefault() {},
+            stopPropagation() {},
+            stopImmediatePropagation() {},
+          }),
+          'ctrl+right-click resets single sort'
+        );
+        assertEqual(window.PoE2TTSorter.getState().mode, null, 'single sort reset');
+        assertEqual(getOrder(), ['m2', 'm1'], 'original order restored');
+
+        // Ctrl+Click mainstat twice -> weight 2
+        const ctrlEv = () => window.PoE2TTSorter.handleSortClick({
+          target: evEl,
+          button: 0,
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        ctrlEv();
+        ctrlEv();
+        assertEqual(window.PoE2TTSorter.getState().multiWeights.mainEvasion, 2, 'mainEvasion weight 2');
+
+        // Also check matched count still precedes weighted score (2/2 beats 1/2 even at 5x weight)
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'fireRes', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'mainEvasion', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'mainEvasion', { deferReorder: true });
+        window.PoE2TTSorter.addOrWeightMultiKey(container, 'mainEvasion', { deferReorder: true });
+        window.PoE2TTSorter.flushPendingMultiSort();
+        assertEqual(evEl.getAttribute('data-poe2tt-sort-weight'), '5', 'mainEvasion badge weight 5');
+        assertEqual(getOrder(), ['m1', 'm2'], 'm1 (2/2) beats m2 (1/2)');
+
+        // Ctrl+Right-Click removes mainstat cleanly
+        window.PoE2TTSorter.handleContextMenu({
+          target: evEl,
+          ctrlKey: true,
+          shiftKey: false,
+          metaKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+        assertEqual(window.PoE2TTSorter.getState().multiKeys, ['fireRes'], 'mainEvasion removed');
+      } finally {
+        window.PoE2TTSorter.resetSort(container);
+        container.remove();
+      }
+    });
+
+    test('hidden_stats_hides_display_but_keeps_sort_value', () => {
+      const item = {
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 50, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+74 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '+33% to Fire Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, {
+        ...window.PoE2TTCalc.DEFAULT_PREFS,
+        hiddenStats: ['fireRes', 'emptySlots'],
+        temporarilyShowHidden: false,
+      });
+      const keys = out.totalLines.map((l) => l.key);
+      assert(!keys.includes('fireRes'), 'fireRes hidden from display');
+      assert(keys.includes('life'), 'life stays visible');
+      assertEqual(out.emptySlots.show, false, 'emptySlots hidden from display');
+      assertEqual(out.sortValues.fireRes, 33, 'fireRes sort value retained');
+      assertEqual(out.sortValues.emptySlots, 4, 'emptySlots sort value retained');
+    });
+
+    test('temporarily_show_hidden_previews_and_restore_button', () => {
+      const card = createEl(`
+        <div class="row" data-id="h1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+74 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+33% to Fire Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.body.appendChild(card);
+      try {
+        window.PoE2TTContent.processCard(card, {
+          ...window.PoE2TTCalc.DEFAULT_PREFS,
+          hiddenStats: ['fireRes', 'emptySlots'],
+          temporarilyShowHidden: true,
+        });
+        const fireLine = card.querySelector('[data-poe2tt-sort-key="fireRes"]');
+        const lifeLine = card.querySelector('[data-poe2tt-sort-key="life"]');
+        const emptyLine = card.querySelector('[data-poe2tt-sort-key="emptySlots"]');
+        assert(fireLine && fireLine.classList.contains('poe2tt-line--hidden-preview'), 'fireRes shown dimmed in preview');
+        assert(emptyLine && emptyLine.classList.contains('poe2tt-line--hidden-preview'), 'emptySlots shown dimmed in preview');
+        assert(lifeLine && !lifeLine.classList.contains('poe2tt-line--hidden-preview'), 'life not dimmed');
+
+        const fireBtn = fireLine.querySelector('[data-poe2tt="hide-stat"]');
+        const lifeBtn = lifeLine.querySelector('[data-poe2tt="hide-stat"]');
+        assertEqual(fireBtn.getAttribute('data-poe2tt-hide-action'), 'unhide', 'hidden line gets restore button');
+        assertEqual(lifeBtn.getAttribute('data-poe2tt-hide-action'), 'hide', 'visible line gets hide button');
+
+        // Hide button clicks must NOT trigger sorter in capture phase
+        assertEqual(
+          window.PoE2TTSorter.handleSortClick({
+            target: lifeBtn,
+            button: 0,
+            ctrlKey: false,
+            shiftKey: false,
+            metaKey: false,
+            preventDefault() {},
+            stopPropagation() {},
+          }),
+          false,
+          'sorter ignores hide button click'
+        );
+        assertEqual(
+          window.PoE2TTSorter.handleContextMenu({
+            target: fireBtn,
+            ctrlKey: true,
+            shiftKey: false,
+            metaKey: false,
+            preventDefault() {},
+            stopPropagation() {},
+          }),
+          false,
+          'sorter ignores hide button contextmenu'
+        );
+      } finally {
+        card.remove();
+      }
+    });
+
+    test('content_hide_and_unhide_stat_updates_prefs', () => {
+      const card = createEl(`
+        <div class="row" data-id="hu1">
+          <div class="item-popup item-popup--rare item-popup--poe2">
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+74 to maximum Life</span></span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc"><span>+33% to Fire Resistance</span></span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.body.appendChild(card);
+      try {
+        assert(window.PoE2TTContent.hideStat('fireRes', 'Fire Resistance', { rerender: false }), 'hideStat returns true');
+        let p = window.PoE2TTContent.getPrefs();
+        assertEqual(p.hiddenStats, ['fireRes'], 'fireRes stored in hiddenStats');
+        assertEqual(p.hiddenStatLabels.fireRes, 'Fire Resistance', 'label stored');
+
+        window.PoE2TTContent.processCard(card);
+        assert(!card.querySelector('[data-poe2tt-sort-key="fireRes"]'), 'fireRes hidden after processCard');
+        assert(card.querySelector('[data-poe2tt-sort-key="life"]'), 'life still visible');
+
+        assert(window.PoE2TTContent.unhideStat('fireRes', { rerender: false }), 'unhideStat returns true');
+        p = window.PoE2TTContent.getPrefs();
+        assertEqual(p.hiddenStats, [], 'fireRes removed from hiddenStats');
+        assertEqual(p.temporarilyShowHidden, false, 'temp preview cleared when empty');
+
+        window.PoE2TTContent.processCard(card);
+        assert(card.querySelector('[data-poe2tt-sort-key="fireRes"]'), 'fireRes visible again');
+      } finally {
+        window.PoE2TTContent.unhideStat('fireRes', { rerender: false });
+        card.remove();
+      }
+    });
+
+    // --- Path of Exile 1 support tests ---
+    test('poe1_str_int_scaling_truncates_half', () => {
+      const item = {
+        game: 'poe1',
+        rarity: 'rare',
+        corrupted: false,
+        requires: { level: 68, str: null, dex: null, int: null },
+        modLines: [
+          { text: '+50 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '+35 to Strength', kind: 'explicit', affixType: 'S' },
+          { text: '+40 to maximum Mana', kind: 'explicit', affixType: 'P' },
+          { text: '+31 to Intelligence', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      };
+      const out = window.PoE2TTCalc.calculateTotals(item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const texts = out.totalLines.map((l) => l.text);
+      assert(texts.includes('+67 total maximum Life'), '35 Str -> +17 Life (50+17=67): ' + texts.join(' | '));
+      assert(texts.includes('+55 total maximum Mana'), '31 Int -> +15 Mana (40+15=55): ' + texts.join(' | '));
+      assert(texts.includes('+35 total to Strength'), 'Str kept');
+      assert(texts.includes('+31 total to Intelligence'), 'Int kept');
+
+      const negOut = window.PoE2TTCalc.calculateTotals(
+        {
+          game: 'poe1',
+          rarity: 'rare',
+          modLines: [{ text: '-11 to Strength', kind: 'scourge', affixType: null }],
+          nativePseudos: [],
+        },
+        window.PoE2TTCalc.DEFAULT_PREFS
+      );
+      assert(negOut.totalLines.map((l) => l.text).includes('-5 total maximum Life'), 'trunc(-11/2) = -5');
+
+      const oneStrOut = window.PoE2TTCalc.calculateTotals(
+        {
+          game: 'poe1',
+          rarity: 'rare',
+          modLines: [{ text: '+1 to Strength', kind: 'explicit', affixType: 'S' }],
+          nativePseudos: [],
+        },
+        window.PoE2TTCalc.DEFAULT_PREFS
+      );
+      assert(!oneStrOut.totalLines.some((l) => /maximum Life/i.test(l.text)), '1 Str -> 0 Life omitted');
+    });
+
+    test('poe1_detect_game_classes_and_mods', () => {
+      const poe1Bem = createEl('<div class="row"><div class="item-popup item-popup--poe1"><div class="item-popup__content"><div class="explicitMod">+10 to Strength</div></div></div></div>');
+      const poe2Bem = createEl('<div class="row"><div class="item-popup item-popup--poe2"><div class="item-popup__content"><div class="explicitMod">+10 to Strength</div></div></div></div>');
+      const poe1Veiled = createEl('<div class="row"><div class="itemPopupContainer rarePopup"><div class="itemBoxContent"><div class="veiledMod">Veiled Suffix</div></div></div></div>');
+      const poe1Scourge = createEl('<div class="row"><div class="itemPopupContainer rarePopup"><div class="itemBoxContent"><div class="scourgeMod">+15% to Fire Resistance</div></div></div></div>');
+      const poe2Rune = createEl('<div class="row"><div class="itemPopupContainer rarePopup"><div class="itemBoxContent"><div class="runeMod">+12% to Fire Resistance</div></div></div></div>');
+      assertEqual(window.PoE2TTParser.detectGame(poe1Bem), 'poe1', 'item-popup--poe1');
+      assertEqual(window.PoE2TTParser.detectGame(poe2Bem), 'poe2', 'item-popup--poe2');
+      assertEqual(window.PoE2TTParser.detectGame(poe1Veiled), 'poe1', 'veiledMod');
+      assertEqual(window.PoE2TTParser.detectGame(poe1Scourge), 'poe1', 'scourgeMod');
+      assertEqual(window.PoE2TTParser.detectGame(poe2Rune), 'poe2', 'runeMod');
+    });
+
+    test('poe1_legacy_card_veiled_scourge_mirrored_and_es_dedup', () => {
+      const card = createEl(`
+        <div class="row" data-id="poe1-legacy">
+          <div class="itemPopupContainer rarePopup">
+            <div class="itemBoxContent">
+              <div class="itemHeader"><div class="itemName typeLine">Vaal Regalia</div></div>
+              <div class="requirements">Requires Level: 68, Str: 40, Int: 194</div>
+              <div class="enchantMod">8% increased Explicit Defence Modifiers</div>
+              <div class="implicitMod">+10% to all Elemental Resistances</div>
+              <div class="scourgeMod">+18% to Fire Resistance</div>
+              <div class="crucibleMod">+12 to Strength</div>
+              <div class="fracturedMod"><span class="lc l">P1</span><span class="lc s">+80 to maximum Life</span></div>
+              <div class="craftedMod"><span class="lc l">S3</span><span class="lc s">+25% to Cold Resistance</span></div>
+              <div class="veiledMod">Veiled Prefix</div>
+              <div class="explicitMod"><span class="lc l">S2</span><span class="lc s">+35 to maximum Energy Shield</span></div>
+              <div class="pseudoMod"><span class="lc s">+35 total maximum Energy Shield</span></div>
+              <div class="unmet">Mirrored</div>
+            </div>
+          </div>
+        </div>
+      `);
+      const parsed = window.PoE2TTParser.parseItemCard(card);
+      assertEqual(parsed.item.game, 'poe1', 'detected as poe1');
+      assertEqual(parsed.item.mirrored, true, 'mirrored flag');
+      assertEqual(parsed.isBemPopup, false, 'legacy popup flag');
+      assertEqual(parsed.item.requires, { level: 68, str: 40, dex: null, int: 194 }, 'colon req format');
+
+      window.PoE2TTContent.processCard(card, { maxStr: 100, maxDex: 100, maxInt: 150, showTotals: true, showExtendedStats: true, groupAllStats: true, showReqWarnings: true });
+      const totals = card.querySelector('[data-poe2tt="totals"]');
+      assert(totals, 'totals injected');
+      assert(totals.querySelector('.pseudoMod.poe2tt-line'), 'legacy popup adds pseudoMod class');
+      assert(!totals.textContent.includes('total to maximum Energy Shield'), 'native ES pseudo deduplicated: ' + totals.textContent);
+      assert(totals.textContent.includes('+86 total maximum Life'), 'PoE 1 Life = 80 + trunc(12/2) = 86: ' + totals.textContent);
+      assert(totals.textContent.includes('+28% total to Fire Resistance'), 'all-ele + scourge Fire res');
+      assert(totals.textContent.includes('+35% total to Cold Resistance'), 'all-ele + crafted Cold res');
+
+      const emptyEl = totals.querySelector('.poe2tt-empty');
+      assert(emptyEl && emptyEl.classList.contains('poe2tt-mirrored'), 'mirrored style applied');
+      assertEqual(emptyEl.textContent.replace('\u00D7', '').trim(), '2 Empty Modifiers (1P / 1S) (mirrored)', 'only fractured/crafted/veiled/explicit count');
+
+      const warn = card.querySelector('[data-poe2tt="req-warning"]');
+      assert(warn && warn.textContent.includes('Missing: 44 Int (Max: 150)'), 'PoE 1 req warning');
+      const hl = card.querySelectorAll('.poe2tt-req-exceeded');
+      assertEqual(hl.length, 1, 'colon Int req highlighted');
+      assertEqual(hl[0].textContent, 'Int: 194', 'exact colon token highlighted');
+    });
+
+    test('poe1_ward_suppression_cluster_jewel_and_stygian_vise', () => {
+      const wardHelm = createEl(`
+        <div class="row" data-id="ward1">
+          <div class="item-popup item-popup--rare item-popup--poe1">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Runic Crown</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-property item-popup__property">Ward: 240 (augmented)</div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">+60 to Ward</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">40% increased Ward</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">+14% chance to Suppress Spell Damage</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">Regenerate 64.5 Life per second</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">+35% to Global Critical Strike Multiplier</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">+1 to Level of all Lightning Skill Gems</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pWard = window.PoE2TTParser.parseItemCard(wardHelm);
+      assertEqual(pWard.item.localDefences.ward, true, 'local ward detected');
+      assertEqual(pWard.item.mainDefences.ward, 240, 'ward (augmented) parsed');
+      const wardOut = window.PoE2TTCalc.calculateTotals(pWard.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      const wTexts = wardOut.totalLines.map((l) => l.text);
+      assert(!wTexts.some((t) => /Ward/i.test(t)), 'local Ward mods suppressed on Ward helm: ' + wTexts.join(' | '));
+      assertEqual(wardOut.sortValues.mainWard, 240, 'mainWard sort value registered');
+      assert(wTexts.includes('+14% total chance to Suppress Spell Damage'), 'spell suppress shown: ' + wTexts.join(' | '));
+      assert(wTexts.includes('64.5 total Regenerate Life per second') || wTexts.some((t) => /Regenerate 64\.5 Life per second/i.test(t)), 'PoE 1 regen shown: ' + wTexts.join(' | '));
+      assert(wTexts.includes('+35% total to Global Critical Strike Multiplier'), 'crit multi shown: ' + wTexts.join(' | '));
+      assert(wTexts.includes('+1 total to Level of all Lightning Skill Gems'), '+skill gems shown: ' + wTexts.join(' | '));
+
+      window.PoE2TTContent.processCard(wardHelm);
+      assert(wardHelm.querySelector('[data-poe2tt-mainstat-key="mainWard"]'), 'mainWard element tagged for Multi-Sort');
+
+      const stygian = createEl(`
+        <div class="row" data-id="sv1">
+          <div class="item-popup item-popup--rare item-popup--poe1">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Doom Strap</div>
+              <div class="item-popup__header-line">Stygian Vise</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc">+40 to Ward</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">15% increased Quantity of Items found</span></div>
+              <div class="item-mod item-mod--explicit"><span class="s lc">12% increased Cooldown Recovery Rate</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pSv = window.PoE2TTParser.parseItemCard(stygian);
+      assertEqual(pSv.item.isJewellery, true, 'Stygian Vise detected as jewellery');
+      const svTexts = window.PoE2TTCalc.calculateTotals(pSv.item, window.PoE2TTCalc.DEFAULT_PREFS).totalLines.map((l) => l.text);
+      assert(svTexts.includes('+40 total to Ward'), 'belt keeps Ward');
+      assert(svTexts.includes('15% total increased Quantity of Items found'), 'IIQ shown');
+      assert(svTexts.includes('12% total increased Cooldown Recovery Rate'), 'CDR shown');
+
+      const clusterJewel = createEl(`
+        <div class="row" data-id="cj1">
+          <div class="item-popup item-popup--rare item-popup--poe1">
+            <div class="item-popup__header item-popup__header--rare">
+              <div class="item-popup__header-line">Large Cluster Jewel</div>
+            </div>
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--enchant"><span class="s lc">Adds 8 Passive Skills</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">P1</span><span class="s lc">+10 to Strength</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">P2</span><span class="s lc">+10 to Dexterity</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">S1</span><span class="s lc">+10% to Fire Resistance</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">S2</span><span class="s lc">+10% to Cold Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      const pCj = window.PoE2TTParser.parseItemCard(clusterJewel);
+      assertEqual(pCj.item.isJewel, true, 'Cluster Jewel detected as jewel');
+      const cjOut = window.PoE2TTCalc.calculateTotals(pCj.item, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(cjOut.emptySlots.total, 0, 'full 4-mod Cluster Jewel has 0 open slots (enchant ignored)');
+    });
+
+    Promise.all(asyncTests).then(() => {
+      const passed = results.filter((r) => r.ok).length;
+      const failed = results.length - passed;
+      document.getElementById('test-summary').textContent = JSON.stringify({ passed, failed, results });
+    });
+  </script>
+</body>
+</html>

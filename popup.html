@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Exile Trade Sums</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <h1>Exile Trade Sums</h1>
+    <p class="subtitle">Max attribute limits to equip (empty = off)</p>
+  </header>
+
+  <section class="section">
+    <div class="grid">
+      <label class="field">
+        <span>Max Strength</span>
+        <input id="maxStr" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
+      </label>
+      <label class="field">
+        <span>Max Dexterity</span>
+        <input id="maxDex" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
+      </label>
+      <label class="field">
+        <span>Max Intelligence</span>
+        <input id="maxInt" type="number" min="0" max="999999" step="1" placeholder="e.g. 45">
+      </label>
+    </div>
+  </section>
+
+  <section class="section toggles">
+    <label class="toggle">
+      <input id="showTotals" type="checkbox">
+      <span>Show stat total lines</span>
+    </label>
+    <label class="toggle">
+      <input id="showExtendedStats" type="checkbox">
+      <span>Show key single stats (MS, Rarity, Regen, Speed, +Skills)</span>
+    </label>
+    <label class="toggle">
+      <input id="groupAllStats" type="checkbox">
+      <span>Combine duplicate stats</span>
+    </label>
+    <label class="toggle">
+      <input id="showReqWarnings" type="checkbox">
+      <span>Requirement warnings (Str/Dex/Int)</span>
+    </label>
+  </section>
+
+  <section class="section hidden-section">
+    <div class="hidden-header">
+      <span class="hidden-title">Hidden stats</span>
+      <button id="showAllHiddenBtn" type="button" class="link-btn" hidden>Show all</button>
+    </div>
+    <label class="toggle hidden-preview-toggle" id="tempShowWrap" hidden>
+      <input id="temporarilyShowHidden" type="checkbox">
+      <span>Preview hidden stats</span>
+    </label>
+    <div id="hiddenStatsList" class="hidden-list"></div>
+  </section>
+
+  <footer class="footer">
+    <button id="resetBtn" type="button">Reset</button>
+    <span id="status" class="status" aria-live="polite"></span>
+  </footer>
+
+  <p class="disclaimer">Unofficial fan tool · Not affiliated with Grinding Gear Games · Local only</p>
+
+  <script src="popup.js"></script>
+</body>
+</html>
