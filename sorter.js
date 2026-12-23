@@ -25,6 +25,7 @@
     pendingReorder: false,
     container: null,
     containerWasConnected: false,
+    lastSortedRows: null,
   };
 
   function isSafeKey(key) {
@@ -71,7 +72,7 @@
 
   function getSortRow(el) {
     if (!el || !el.closest) return null;
-    return el.closest('.resultset .row') || el.closest('.row');
+    return el.closest('.resultset .row:not(.controls)') || el.closest('.row:not(.controls)');
   }
 
   function stampOriginalIndex(row) {
@@ -130,7 +131,7 @@
   function getDirectRows(container) {
     if (!container) return [];
     return Array.from(container.children).filter(
-      (el) => el.nodeType === 1 && el.matches && el.matches('.row')
+      (el) => el.nodeType === 1 && el.matches && el.matches('.row:not(.controls)')
     );
   }
 
@@ -242,15 +243,17 @@
 
     // Ensure native value is registered on this row even if parser missed it
     if (getRowStatValue(row, key) === null) {
-      const numMatch = raw.match(/[+-]?\d+(?:\.\d+)?/);
-      if (numMatch) {
-        const val = Number(numMatch[0]);
-        const maxAbs = (global.PoE2TTCalc && global.PoE2TTCalc.MAX_STAT_ABS) || 1e12;
-        if (Number.isFinite(val) && Math.abs(val) <= maxAbs) {
-          const map = rowSortValuesMap.get(row) || Object.create(null);
-          map[key] = val;
-          rowSortValuesMap.set(row, map);
-        }
+      const val = global.PoE2TTCalc && typeof global.PoE2TTCalc.extractNumericValue === 'function'
+        ? global.PoE2TTCalc.extractNumericValue(raw)
+        : (() => {
+          const numMatch = raw.replace(/(\d),(\d{3})(?!\d)/g, '$1$2').match(/[+-]?\d+(?:\.\d+)?/);
+          return numMatch ? Number(numMatch[0]) : null;
+        })();
+      const maxAbs = (global.PoE2TTCalc && global.PoE2TTCalc.MAX_STAT_ABS) || 1e12;
+      if (val !== null && Number.isFinite(val) && Math.abs(val) <= maxAbs) {
+        const map = rowSortValuesMap.get(row) || Object.create(null);
+        map[key] = val;
+        rowSortValuesMap.set(row, map);
       }
     }
 
@@ -350,7 +353,7 @@
     el.appendChild(badge);
   }
 
-  function updateIndicators(container, scores) {
+  function clearContainerIndicators(container) {
     if (!container || !container.querySelectorAll) return;
 
     const oldArrows = container.querySelectorAll('[data-poe2tt="sort-arrow"]');
@@ -370,6 +373,12 @@
     }
 
     clearScoreBadges(container);
+  }
+
+  function updateIndicators(container, scores) {
+    if (!container || !container.querySelectorAll) return;
+
+    clearContainerIndicators(container);
 
     // Highlight our injected lines
     const ourLines = container.querySelectorAll('[data-poe2tt-sort-key]');
@@ -483,7 +492,25 @@
     );
   }
 
-  function resetSort(container) {
+  function markSortedRows(rows) {
+    const ws = new WeakSet();
+    for (let i = 0; i < rows.length; i++) ws.add(rows[i]);
+    state.lastSortedRows = ws;
+  }
+
+  function checkRowOverlap(rows) {
+    if (!state.lastSortedRows) return { hasOverlap: true, hasNewRows: false };
+    let hasOverlap = false;
+    let hasNewRows = false;
+    for (let i = 0; i < rows.length; i++) {
+      if (state.lastSortedRows.has(rows[i])) hasOverlap = true;
+      else hasNewRows = true;
+    }
+    return { hasOverlap, hasNewRows };
+  }
+
+  function resetSort(container, options) {
+    const clearOnly = Boolean(options && options.clearOnly);
     const target = container || state.container;
     const wasDetached = isContainerDetached(target);
     state.mode = null;
@@ -494,9 +521,15 @@
     state.pendingReorder = false;
     state.container = null;
     state.containerWasConnected = false;
+    state.lastSortedRows = null;
     if (!target || wasDetached) {
       removeSortBar();
       return false;
+    }
+    if (clearOnly) {
+      clearContainerIndicators(target);
+      removeSortBar();
+      return true;
     }
     const rows = getDirectRows(target);
     for (let i = 0; i < rows.length; i++) stampOriginalIndex(rows[i]);
@@ -504,9 +537,40 @@
     if (rows.length > 0) {
       applyOrder(target, rows, null);
     } else {
+      clearContainerIndicators(target);
       removeSortBar();
     }
     return true;
+  }
+
+  function executeSingleSort(container, rows, key, dir) {
+    for (let i = 0; i < rows.length; i++) stampOriginalIndex(rows[i]);
+    const sorted = rows.slice().sort((a, b) => {
+      const va = getRowStatValue(a, key);
+      const vb = getRowStatValue(b, key);
+      if (va !== null && vb !== null) {
+        if (va !== vb) return dir === 'desc' ? vb - va : va - vb;
+        return getOriginalIndex(a) - getOriginalIndex(b);
+      }
+      if ((va !== null) !== (vb !== null)) return va !== null ? -1 : 1;
+      return getOriginalIndex(a) - getOriginalIndex(b);
+    });
+    markSortedRows(sorted);
+    applyOrder(container, sorted, null);
+  }
+
+  function executeMultiSort(container, rows) {
+    for (let i = 0; i < rows.length; i++) stampOriginalIndex(rows[i]);
+    const scores = computeMultiScores(rows, state.multiKeys, state.multiWeights);
+    const sorted = rows.slice().sort((a, b) => {
+      const sa = scores.get(a);
+      const sb = scores.get(b);
+      if (sa.matched !== sb.matched) return sb.matched - sa.matched;
+      if (Math.abs(sa.rawScore - sb.rawScore) > 1e-9) return sb.rawScore - sa.rawScore;
+      return getOriginalIndex(a) - getOriginalIndex(b);
+    });
+    markSortedRows(sorted);
+    applyOrder(container, sorted, scores);
   }
 
   function sortRowsByKey(container, key) {
@@ -537,19 +601,7 @@
     }
 
     state.mode = 'single';
-    const dir = state.singleDir;
-    const sorted = rows.slice().sort((a, b) => {
-      const va = getRowStatValue(a, key);
-      const vb = getRowStatValue(b, key);
-      if (va !== null && vb !== null) {
-        if (va !== vb) return dir === 'desc' ? vb - va : va - vb;
-        return getOriginalIndex(a) - getOriginalIndex(b);
-      }
-      if ((va !== null) !== (vb !== null)) return va !== null ? -1 : 1;
-      return getOriginalIndex(a) - getOriginalIndex(b);
-    });
-
-    applyOrder(container, sorted, null);
+    executeSingleSort(container, rows, key, state.singleDir);
     return true;
   }
 
@@ -568,15 +620,7 @@
       resetSort(null);
       return false;
     }
-    const scores = computeMultiScores(rows, state.multiKeys, state.multiWeights);
-    const sorted = rows.slice().sort((a, b) => {
-      const sa = scores.get(a);
-      const sb = scores.get(b);
-      if (sa.matched !== sb.matched) return sb.matched - sa.matched;
-      if (Math.abs(sa.rawScore - sb.rawScore) > 1e-9) return sb.rawScore - sa.rawScore;
-      return getOriginalIndex(a) - getOriginalIndex(b);
-    });
-    applyOrder(state.container, sorted, scores);
+    executeMultiSort(state.container, rows);
     return true;
   }
 
@@ -675,11 +719,45 @@
       resetSort(null);
       return;
     }
+    if (!state.pendingReorder && !checkRowOverlap(rows).hasOverlap) {
+      resetSort(state.container, { clearOnly: true });
+      return;
+    }
     const scores = state.mode === 'multi' && !state.pendingReorder
       ? computeMultiScores(rows, state.multiKeys, state.multiWeights)
       : null;
     updateIndicators(state.container, scores);
     if (state.mode === 'multi') renderSortBar(state.container, rows.length);
+  }
+
+  function onCardsUpdated(container) {
+    if (!state.mode || !state.container) return;
+    if (isContainerDetached(state.container)) {
+      resetSort(null);
+      return;
+    }
+    if (container && container !== state.container && !state.container.contains(container)) return;
+    const rows = getDirectRows(state.container);
+    if (rows.length === 0) {
+      resetSort(null);
+      return;
+    }
+    const overlap = checkRowOverlap(rows);
+    if (!state.pendingReorder && !overlap.hasOverlap) {
+      resetSort(state.container, { clearOnly: true });
+      return;
+    }
+    if (!state.pendingReorder && overlap.hasNewRows) {
+      if (state.mode === 'single' && state.singleKey && state.singleDir && rows.length >= 2) {
+        executeSingleSort(state.container, rows, state.singleKey, state.singleDir);
+        return;
+      }
+      if (state.mode === 'multi' && state.multiKeys.length > 0) {
+        executeMultiSort(state.container, rows);
+        return;
+      }
+    }
+    refreshActiveIndicators(state.container);
   }
 
   function resolveEventTarget(eventTarget, allowNormalOurLine) {
@@ -799,6 +877,7 @@
     flushPendingMultiSort,
     resetSort,
     refreshActiveIndicators,
+    onCardsUpdated,
     handleSortClick,
     handleContextMenu,
     handleKeyUp,

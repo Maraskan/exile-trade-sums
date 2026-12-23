@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Exile Trade Sums",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Shows stat totals, open modifier slots, requirement warnings, and multi-stat sorting on pathofexile.com/trade & trade2.",
   "permissions": ["storage"],
   "icons": {

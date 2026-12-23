@@ -97,16 +97,33 @@
     const lvlMatch = clean.match(/\bLevel:?\s+(\d+)/i);
     if (lvlMatch) result.level = parseBoundedInt(lvlMatch[1]);
 
-    const strMatch = clean.match(/\b(\d+)\s+(?:Str|Strength)\b/i) || clean.match(/\b(?:Str|Strength)\s*:\s*(\d+)\b/i);
+    const strMatch = clean.match(/\b(\d+)\s+(?:\((?:augmented|unmet)\)\s+)?(?:Str|Strength)\b/i) || clean.match(/\b(?:Str|Strength)\s*:\s*(\d+)\b/i);
     if (strMatch) result.str = parseBoundedInt(strMatch[1]);
 
-    const dexMatch = clean.match(/\b(\d+)\s+(?:Dex|Dexterity)\b/i) || clean.match(/\b(?:Dex|Dexterity)\s*:\s*(\d+)\b/i);
+    const dexMatch = clean.match(/\b(\d+)\s+(?:\((?:augmented|unmet)\)\s+)?(?:Dex|Dexterity)\b/i) || clean.match(/\b(?:Dex|Dexterity)\s*:\s*(\d+)\b/i);
     if (dexMatch) result.dex = parseBoundedInt(dexMatch[1]);
 
-    const intMatch = clean.match(/\b(\d+)\s+(?:Int|Intelligence)\b/i) || clean.match(/\b(?:Int|Intelligence)\s*:\s*(\d+)\b/i);
+    const intMatch = clean.match(/\b(\d+)\s+(?:\((?:augmented|unmet)\)\s+)?(?:Int|Intelligence)\b/i) || clean.match(/\b(?:Int|Intelligence)\s*:\s*(\d+)\b/i);
     if (intMatch) result.int = parseBoundedInt(intMatch[1]);
 
     return result;
+  }
+
+  function extractRequiresText(el) {
+    if (!el) return '';
+    if (!el.children || el.children.length === 0) return el.textContent || '';
+    const parts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    let count = 0;
+    while ((node = walker.nextNode())) {
+      count += 1;
+      if (count > 100) break;
+      if (node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-poe2tt="req-warning"]')) continue;
+      const val = (node.nodeValue || '').trim();
+      if (val) parts.push(val);
+    }
+    return parts.join(' ');
   }
 
   function findRequiresElement(itemBoxEl) {
@@ -117,16 +134,28 @@
     const limit = Math.min(candidates.length, MAX_DOM_SCAN_NODES);
     for (let i = 0; i < limit; i++) {
       const el = candidates[i];
-      if (isInjected(el) || el.children.length > 3) continue;
-      if (/^Requires:?/i.test((el.textContent || '').trim())) {
+      if (isInjected(el) || el.children.length > 8) continue;
+      const text = extractRequiresText(el).trim();
+      if (text.length > MAX_REQ_TEXT_LENGTH) continue;
+      if (/^Requires:?\s*(?:Level|\d+|Str|Dex|Int)/i.test(text)) {
         return el;
       }
     }
     return null;
   }
 
-  function detectAffixType(marker) {
-    const m = String(marker || '').trim().match(/^([PS])(?:\d+)?\b/i);
+  function detectAffixType(marker, tagEl) {
+    if (tagEl && tagEl.classList) {
+      if (tagEl.classList.contains('pr')) return 'P';
+      if (tagEl.classList.contains('su')) return 'S';
+    }
+    const clean = String(marker || '').trim();
+    if (!clean) return null;
+    // Combined multi-affix markers like "P5 + S2" span both pools; do not assign only one side.
+    const hasP = /\bP(?:\d+)?\b/i.test(clean);
+    const hasS = /\bS(?:\d+)?\b/i.test(clean);
+    if (hasP && hasS) return null;
+    const m = clean.match(/^([PS])(?:\d+)?\b/i);
     return m ? m[1].toUpperCase() : null;
   }
 
@@ -147,9 +176,15 @@
     let affixType = null;
     let raw = '';
 
-    const leftTag = modEl.querySelector('.lc.l');
-    if (leftTag && !isInjected(leftTag)) {
-      affixType = detectAffixType(leftTag.textContent);
+    const leftTags = modEl.querySelectorAll('.lc.l');
+    for (let i = 0; i < leftTags.length; i++) {
+      const tag = leftTags[i];
+      if (isInjected(tag)) continue;
+      const detected = detectAffixType(tag.textContent, tag);
+      if (detected) {
+        affixType = detected;
+        break;
+      }
     }
 
     const statSpans = modEl.querySelectorAll('.lc.s');
@@ -219,30 +254,92 @@
     return hasExactLine(itemBoxEl, /^Unidentified$/i);
   }
 
-  function detectIsJewel(cardEl, itemBoxEl) {
+  function getBaseTypeTexts(cardEl, itemBoxEl) {
     const searchRoot = (cardEl.matches && cardEl.matches('.item-popup, .itemPopupContainer'))
       ? cardEl
       : cardEl.querySelector('.item-popup, .itemPopupContainer') || itemBoxEl;
-    const typeLines = searchRoot.querySelectorAll('.item-popup__header-line, .item-popup__header, .typeLine, .itemHeader, .item-popup__property');
-    for (let i = 0; i < typeLines.length; i++) {
-      const el = typeLines[i];
-      if (isInjected(el)) continue;
-      if (/\bJewel\b/i.test((el.textContent || '').trim())) return true;
+
+    const typeLines = searchRoot.querySelectorAll('.typeLine');
+    if (typeLines.length > 0) {
+      const out = [];
+      for (let i = 0; i < typeLines.length; i++) {
+        if (isInjected(typeLines[i])) continue;
+        const txt = (typeLines[i].textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) out.push(txt);
+      }
+      if (out.length > 0) return out;
+    }
+
+    const headerLines = searchRoot.querySelectorAll('.item-popup__header-line');
+    if (headerLines.length > 0) {
+      const lines = [];
+      for (let i = 0; i < headerLines.length; i++) {
+        if (isInjected(headerLines[i])) continue;
+        const txt = (headerLines[i].textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) lines.push(txt);
+      }
+      if (lines.length > 0) return [lines[lines.length - 1]];
+    }
+
+    const headers = searchRoot.querySelectorAll('.item-popup__header, .itemHeader');
+    const out = [];
+    for (let i = 0; i < headers.length; i++) {
+      if (isInjected(headers[i])) continue;
+      const txt = (headers[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt) out.push(txt);
+    }
+    return out;
+  }
+
+  function detectIsJewel(cardEl, itemBoxEl) {
+    const texts = getBaseTypeTexts(cardEl, itemBoxEl);
+    for (let i = 0; i < texts.length; i++) {
+      if (/\bJewel\b/i.test(texts[i])) return true;
+    }
+    return false;
+  }
+
+  function detectIsHeistTrinket(cardEl, itemBoxEl) {
+    const texts = getBaseTypeTexts(cardEl, itemBoxEl);
+    for (let i = 0; i < texts.length; i++) {
+      if (/\b(?:Thief's Trinket|(?:Foliate|Silver|Golden|Enamel|Copper) Brooch)\b/i.test(texts[i])) return true;
     }
     return false;
   }
 
   function detectIsJewellery(cardEl, itemBoxEl) {
-    const searchRoot = (cardEl.matches && cardEl.matches('.item-popup, .itemPopupContainer'))
-      ? cardEl
-      : cardEl.querySelector('.item-popup, .itemPopupContainer') || itemBoxEl;
-    const typeLines = searchRoot.querySelectorAll('.item-popup__header-line, .item-popup__header, .typeLine, .itemHeader, .item-popup__property');
-    for (let i = 0; i < typeLines.length; i++) {
-      const el = typeLines[i];
-      if (isInjected(el)) continue;
-      if (/\b(?:Rings?|Amulets?|Belts?|Jewels?|Talismans?|Stygian Vise)\b/i.test((el.textContent || '').trim())) return true;
+    const texts = getBaseTypeTexts(cardEl, itemBoxEl);
+    for (let i = 0; i < texts.length; i++) {
+      const txt = texts[i];
+      if (/\bRing\s+Mail\b/i.test(txt)) continue;
+      if (/\b(?:Rings?|Amulets?|Belts?|Jewels?|Talismans?|Stygian Vise)\b/i.test(txt)) return true;
     }
     return false;
+  }
+
+  function cleanElementTextSkipInjected(el) {
+    if (!el) return '';
+    let out = '';
+    const nodes = el.childNodes;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.nodeType === 1) {
+        if (n.hasAttribute && (n.hasAttribute('data-poe2tt') || n.hasAttribute('data-poe2tt-req-warn'))) continue;
+        out += cleanElementTextSkipInjected(n);
+      } else {
+        out += n.textContent || '';
+      }
+    }
+    return out;
+  }
+
+  function parseDefenceNumber(rawNum) {
+    const s = String(rawNum || '').trim();
+    if (!s) return NaN;
+    if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) {
+      return Number(s.replace(/,/g, ''));
+    }
+    return Number(s.replace(',', '.'));
   }
 
   function detectMainDefences(cardEl, itemBoxEl) {
@@ -267,10 +364,10 @@
       const raw = String(txt || '');
       if (raw.length > 120) return null;
       const m = raw.replace(/\s+/g, ' ').trim()
-        .match(/^(Armour|Evasion(?:\s+Rating)?|Energy\s+Shield|Ward):\s*(\d+(?:[.,]\d+)?)(?:\s*\(augmented\))?$/i);
+        .match(/^(Armour|Evasion(?:\s+Rating)?|Energy\s+Shield|Ward)(?:\s+at\s+max\s+Quality)?:\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)(?:\s*\(augmented\))?$/i);
       if (!m) return null;
       const label = m[1].toLowerCase();
-      const num = Number(m[2].replace(',', '.'));
+      const num = parseDefenceNumber(m[2]);
       if (!Number.isFinite(num) || num < 0 || num > MAX_DEFENCE_VALUE) return null;
       if (label.startsWith('armour')) return { stat: 'armour', num };
       if (label.startsWith('evasion')) return { stat: 'evasion', num };
@@ -291,12 +388,13 @@
         : (field === 'evasion' || field === 'ev') ? 'evasion'
           : field === 'ward' ? 'ward'
             : 'energyShield';
-      const numMatch = (el.textContent || '').slice(0, 120).replace(/\s+/g, ' ').match(/(\d+(?:[.,]\d+)?)/);
-      const num = numMatch ? Number(numMatch[1].replace(',', '.')) : NaN;
+      const cleaned = cleanElementTextSkipInjected(el).slice(0, 120).replace(/\s+/g, ' ');
+      const numMatch = cleaned.match(/(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)/);
+      const num = numMatch ? parseDefenceNumber(numMatch[1]) : NaN;
       recordValue(stat, num, el);
     }
 
-    // Fallback + bottom Q20 preview box (e.g. "Evasion: 1246", "Energy Shield: 103")
+    // Fallback + bottom/corner Q20 preview box (e.g. "Evasion: 1246", "Armour at max Quality: 1267")
     const candidates = searchRoot.querySelectorAll('.item-popup__property, .item-property, .property, div, span');
     const candLimit = Math.min(candidates.length, MAX_DOM_SCAN_NODES);
     for (let i = 0; i < candLimit; i++) {
@@ -305,12 +403,13 @@
       if ((el.matches && el.matches(ALL_MOD_QUERY)) || (el.closest && el.closest(ALL_MOD_QUERY))) continue;
       if (el.closest && el.closest(PSEUDO_QUERY)) continue;
       if (el.children.length > 3) continue;
-      const parsed = parseStatFromText(el.textContent);
+      const parsed = parseStatFromText(cleanElementTextSkipInjected(el));
       if (!parsed) continue;
       // Avoid tagging an outer wrapper when an inner element already matched the exact text
       let hasChildMatch = false;
       for (let c = 0; c < el.children.length; c++) {
-        if (parseStatFromText(el.children[c].textContent)) { hasChildMatch = true; break; }
+        if (isInjected(el.children[c])) continue;
+        if (parseStatFromText(cleanElementTextSkipInjected(el.children[c]))) { hasChildMatch = true; break; }
       }
       if (hasChildMatch) continue;
       recordValue(parsed.stat, parsed.num, el);
@@ -363,7 +462,7 @@
       if (clean) nativePseudos.push(clean);
     }
 
-    const requires = requiresEl ? parseRequiresText(requiresEl.textContent) : {
+    const requires = requiresEl ? parseRequiresText(extractRequiresText(requiresEl)) : {
       level: null,
       str: null,
       dex: null,
@@ -400,6 +499,7 @@
         mirrored: detectMirrored(itemBoxEl),
         unidentified: detectUnidentified(itemBoxEl),
         isJewel: detectIsJewel(cardEl, itemBoxEl),
+        isHeistTrinket: detectIsHeistTrinket(cardEl, itemBoxEl),
         isJewellery: detectIsJewellery(cardEl, itemBoxEl),
         localDefences: mainDef.local,
         mainDefences: mainDef.values,

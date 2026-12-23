@@ -6,6 +6,10 @@
   font: inherit;
 }
 
+.poe2tt-totals--left {
+  text-align: left;
+}
+
 .poe2tt-totals--separated {
   margin-top: 4px;
   padding-top: 4px;
@@ -17,8 +21,19 @@
   position: relative;
   font: inherit;
   font-size: 1em;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
   padding: 0 20px;
+}
+
+.poe2tt-totals--left .poe2tt-line,
+.poe2tt-totals--left .poe2tt-empty {
+  padding: 0 22px 0 0;
+}
+
+.poe2tt-totals--left .poe2tt-score-badge {
+  margin-left: 0;
 }
 
 .poe2tt-line--hidden-preview,
@@ -165,6 +180,8 @@
   flex-wrap: wrap;
   gap: 6px;
   max-width: 92vw;
+  max-height: min(35vh, 220px);
+  overflow-y: auto;
   padding: 6px 10px;
   border: 1px solid rgba(175, 160, 120, 0.5);
   border-radius: 5px;

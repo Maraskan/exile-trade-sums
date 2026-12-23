@@ -44,12 +44,46 @@
   let saveTimer = null;
   let statusTimer = null;
 
-  function showStatus(text) {
+  function showStatus(text, isError) {
     statusEl.textContent = text;
+    statusEl.classList.toggle('is-error', Boolean(isError));
     if (statusTimer) clearTimeout(statusTimer);
     statusTimer = setTimeout(() => {
       statusEl.textContent = '';
-    }, 1500);
+      statusEl.classList.remove('is-error');
+    }, isError ? 2400 : 1500);
+  }
+
+  function validateLimitInput(inputEl, snapDecimal) {
+    if (!inputEl) return true;
+    const raw = (inputEl.value || '').trim();
+    if (!raw) {
+      inputEl.classList.remove('is-invalid');
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.removeAttribute('title');
+      return true;
+    }
+    const num = Number(raw);
+    const invalid = !Number.isFinite(num) || num < 0 || num > MAX_LIMIT_VALUE;
+    inputEl.classList.toggle('is-invalid', invalid);
+    if (invalid) {
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.title = `Enter 0 to ${MAX_LIMIT_VALUE} (ignored while invalid)`;
+      return false;
+    }
+    inputEl.removeAttribute('aria-invalid');
+    inputEl.removeAttribute('title');
+    if (snapDecimal && !Number.isInteger(num)) {
+      inputEl.value = String(Math.floor(num));
+    }
+    return true;
+  }
+
+  function validateAllLimitInputs(snapDecimal) {
+    const s = validateLimitInput(fields.maxStr, snapDecimal);
+    const d = validateLimitInput(fields.maxDex, snapDecimal);
+    const i = validateLimitInput(fields.maxInt, snapDecimal);
+    return s && d && i;
   }
 
   function isPlainObject(val) {
@@ -192,6 +226,7 @@
     if (fields.temporarilyShowHidden) {
       fields.temporarilyShowHidden.checked = Boolean(p.temporarilyShowHidden);
     }
+    validateAllLimitInputs(false);
     renderHiddenStats(p);
   }
 
@@ -211,19 +246,22 @@
   }
 
   function persist(prefs) {
+    const allValid = validateAllLimitInputs(false);
     currentPrefs = normalizePrefs(prefs);
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.set({ [STORAGE_KEY]: currentPrefs }, () => {
           if (chrome.runtime && chrome.runtime.lastError) {
-            showStatus('Save failed');
+            showStatus('Save failed', true);
+          } else if (!allValid) {
+            showStatus(`Ignored invalid limit (0\u2013${MAX_LIMIT_VALUE})`, true);
           } else {
-            showStatus('Saved');
+            showStatus('Saved', false);
           }
         });
       }
     } catch (_err) {
-      showStatus('Save failed');
+      showStatus('Save failed', true);
     }
   }
 
@@ -277,10 +315,18 @@
     applyToForm(DEFAULTS);
   }
 
-  Object.values(fields).forEach((el) => {
+  Object.keys(fields).forEach((k) => {
+    const el = fields[k];
     if (!el) return;
-    el.addEventListener('input', scheduleSave);
-    el.addEventListener('change', scheduleSave);
+    const isNum = k === 'maxStr' || k === 'maxDex' || k === 'maxInt';
+    el.addEventListener('input', () => {
+      if (isNum) validateLimitInput(el, false);
+      scheduleSave();
+    });
+    el.addEventListener('change', () => {
+      if (isNum) validateLimitInput(el, true);
+      scheduleSave();
+    });
   });
 
   window.addEventListener('pagehide', flushPendingSave);

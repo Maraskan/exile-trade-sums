@@ -167,12 +167,40 @@
       .slice(0, MAX_MOD_LINE_LENGTH)
       .toLowerCase()
       .replace(/\([^)]*\)/g, ' ')
+      .replace(/[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?/g, ' ')
       .replace(/[+-]?\d+(?:\.\d+)?%?/g, ' ')
       .replace(/[^\w\s]/g, ' ')
       .replace(/\bmodifiers\b/g, 'modifier')
       .replace(/\btotal to maximum\b/g, 'total maximum')
+      .replace(/\btotal to elemental resistance\b/g, 'total elemental resistance')
+      .replace(/\btotal to all attributes\b/g, 'total attributes')
+      .replace(/\btotal to attributes\b/g, 'total attributes')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  function parseNumericToken(raw) {
+    const s = String(raw || '').trim();
+    if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) return Number(s.replace(/,/g, ''));
+    return Number(s);
+  }
+
+  function extractNumericValue(text) {
+    const clean = stripControlChars(text).slice(0, MAX_MOD_LINE_LENGTH).replace(/\s+/g, ' ').trim();
+    if (!clean) return null;
+    const rangeMatch = clean.match(/^(.*?)([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s+(?:to|[–—-])\s+([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)(.*)$/i);
+    if (rangeMatch) {
+      const a = parseNumericToken(rangeMatch[2]);
+      const b = parseNumericToken(rangeMatch[3]);
+      if (isValidStatNumber(a) && isValidStatNumber(b)) {
+        const avg = (a + b) / 2;
+        return isValidStatNumber(avg) ? avg : null;
+      }
+    }
+    const singleMatch = clean.match(/[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?/);
+    if (!singleMatch) return null;
+    const val = parseNumericToken(singleMatch[0]);
+    return isValidStatNumber(val) ? val : null;
   }
 
   function parseResistanceLine(text, acc) {
@@ -287,8 +315,8 @@
     /^#% increased Cooldown Recovery Rate$/i,
     // Sustain
     /^# Life Regeneration per second$/i,
-    /^Regenerate # (?:Life|Mana) per second$/i,
-    /^Regenerate #% of (?:Life|Mana) per second$/i,
+    /^Regenerate # (?:Life|Mana|Energy Shield) per second$/i,
+    /^Regenerate #% of (?:Life|Mana|Energy Shield) per second$/i,
     /^#% increased Mana Regeneration Rate$/i,
     /^#% faster start of Energy Shield Recharge$/i,
     /^#% increased Energy Shield Recharge Rate$/i,
@@ -296,6 +324,8 @@
     /^(?:Gain|Grants) # (?:Life|Mana) per Enemy Hit(?: with Attacks)?$/i,
     /^\+# (?:Life|Mana) gained (?:for each Enemy hit by your Attacks|on Kill)$/i,
     /^#% of Damage taken Recouped as (?:Life|Mana|Energy Shield)$/i,
+    /^[+-]?# to Total Mana Cost of (?:Non-Channelling )?Skills$/i,
+    /^#% increased maximum (?:Life|Mana|Energy Shield)$/i,
     // Defences (%), Block, Suppression & Stun
     /^#% increased Armour$/i,
     /^#% increased Evasion Rating$/i,
@@ -322,11 +352,11 @@
     /^\+#% to (?:(?:Fire|Cold|Lightning|Chaos|Physical) )?Damage over Time Multiplier$/i,
     /^#% increased Spell Damage$/i,
     /^#% increased Elemental Damage with Attack Skills$/i,
-    /^\+# to Level of all .+ (?:Skills|Skill Gems)$/i,
-    /^\+# to Level of Socketed .+ Gems$/i,
+    /^\+# to Level of all (?:.+ )?(?:Skills|Skill Gems)$/i,
+    /^\+# to Level of Socketed (?:.+ )?Gems$/i,
     /^(?:\+# to|#% increased) Accuracy Rating$/i,
     /^Damage Penetrates #% (?:Fire|Cold|Lightning|Elemental) Resistances?$/i,
-    /^Gain #% of (?:(?:Physical|Non-Chaos) )?Damage as Extra (?:Fire|Cold|Lightning|Chaos) Damage$/i,
+    /^Gain #% of (?:(?:Physical|Elemental|Non-Chaos) )?Damage as Extra (?:Fire|Cold|Lightning|Chaos) Damage$/i,
     /^#% increased Projectile Speed$/i,
   ];
 
@@ -365,7 +395,7 @@
     const suffix = entry.suffix;
 
     if (!prefix && suffix) {
-      if (LEADING_TOTAL_SUFFIX_REGEX.test(suffix.trimStart())) {
+      if (LEADING_TOTAL_SUFFIX_REGEX.test(suffix.trimStart()) && !/\btotal\b/i.test(suffix)) {
         return `${numStr} total${suffix}`;
       }
       return `${numStr}${suffix} (total)`;
@@ -379,7 +409,9 @@
 
   function parseTemplateLine(text, templateMap) {
     if (!text || text.length > MAX_MOD_LINE_LENGTH) return false;
-    if (/\btotal\b/i.test(text)) return false;
+    // Skip pseudo-style totals (e.g. "+20% total Elemental Resistance", "X (total)")
+    // while keeping real mods like "-7 to Total Mana Cost of Skills".
+    if (/^\s*[+-]?\d+(?:\.\d+)?%?\s+total\b|\(total\)\s*$/i.test(text)) return false;
 
     // 1) Range lines: "Adds 12 to 18 Physical Damage", "5 to 12 Lightning Thorns damage", etc.
     const rangeMatch = text.match(RANGE_LINE_REGEX);
@@ -437,29 +469,35 @@
     if (!isValidStatNumber(val)) return false;
 
     const hasPlus = rawNum.startsWith('+') || prefix.endsWith('+');
+    const isNegativeNum = rawNum.startsWith('-');
     const cleanPrefix = prefix.endsWith('+') ? prefix.slice(0, -1) : prefix;
-    const template = `${cleanPrefix}${hasPlus ? '+' : ''}#${pct}${suffix}`.replace(/\s+/g, ' ').trim();
-    const mapKey = `single:${template.toLowerCase()}`;
+    const displayTemplate = `${cleanPrefix}${hasPlus ? '+' : ''}#${pct}${suffix}`.replace(/\s+/g, ' ').trim();
+    // Omit leading "+" from the merge key so "+30%" and "-10%" of the same stat combine properly.
+    const mergeTemplate = `${cleanPrefix}#${pct}${suffix}`.replace(/\s+/g, ' ').trim();
+    const mapKey = `single:${mergeTemplate.toLowerCase()}`;
     const existing = templateMap.get(mapKey);
+    const extendedMatch = isExtendedTemplate(displayTemplate)
+      || (isNegativeNum && isExtendedTemplate(`${cleanPrefix}+#${pct}${suffix}`.replace(/\s+/g, ' ').trim()));
     if (existing) {
       const nSum = safeAdd(existing.sum, val);
       if (nSum !== null) {
         existing.sum = nSum;
         existing.count += 1;
         if (hasPlus) existing.hasPlus = true;
+        if (extendedMatch) existing.isExtended = true;
       }
     } else {
       templateMap.set(mapKey, {
         kind: 'single',
         key: mapKey,
-        template,
+        template: displayTemplate,
         prefix: cleanPrefix,
         pct,
         suffix,
         hasPlus,
         sum: val,
         count: 1,
-        isExtended: isExtendedTemplate(template),
+        isExtended: extendedMatch,
         isNegativeVerb: /\b(?:reduced|less)\b/i.test(text),
       });
     }
@@ -481,7 +519,7 @@
     let limits;
     if (item.rarity === 'magic') {
       limits = { total: 2, p: 1, s: 1 };
-    } else if (item.isJewel) {
+    } else if (item.isJewel || item.isHeistTrinket) {
       limits = { total: 4, p: 2, s: 2 };
     } else {
       limits = { total: 6, p: 3, s: 3 };
@@ -499,8 +537,11 @@
     if (allTyped && totalOpen > 0) {
       const usedP = affixLines.filter((line) => line.affixType === 'P').length;
       const usedS = affixLines.filter((line) => line.affixType === 'S').length;
-      openPrefix = Math.max(0, limits.p - usedP);
-      openSuffix = Math.max(0, limits.s - usedS);
+      // Avoid contradictory labels like "1 Empty Modifier (2S)" when split hybrid lines exceed limits.p/s.
+      if (usedP <= limits.p && usedS <= limits.s) {
+        openPrefix = limits.p - usedP;
+        openSuffix = limits.s - usedS;
+      }
     }
 
     const noun = totalOpen === 1 ? 'Empty Modifier' : 'Empty Modifiers';
@@ -599,7 +640,10 @@
     for (let i = 0; i < modLines.length && i < 200; i++) {
       const modEntry = modLines[i];
       if (!modEntry) continue;
-      const rawText = stripControlChars(modEntry.text).replace(/\s+/g, ' ').trim();
+      const rawText = stripControlChars(modEntry.text)
+        .replace(/\s*\((?:implicit|enchant|fractured|crafted|veiled|scourge|crucible|desecrated|augmented)\)\s*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!rawText || rawText.length > MAX_MOD_LINE_LENGTH) continue;
       if (parseResistanceLine(rawText, acc)) continue;
       if (parseAttributeLine(rawText, acc)) continue;
@@ -750,8 +794,7 @@
       const nKey = normalizePseudoKey(nText);
       if (!nKey) continue;
       const mappedKey = hasOwn.call(pseudoKeyMap, nKey) ? pseudoKeyMap[nKey] : null;
-      const numMatch = nText.match(/[+-]?\d+(?:\.\d+)?/);
-      const numVal = numMatch ? Number(numMatch[0]) : null;
+      const numVal = extractNumericValue(nText);
       if (mappedKey && isSafeKey(mappedKey)) {
         if (!isValidStatNumber(sortValues[mappedKey]) && numVal !== null && isValidStatNumber(numVal)) {
           sortValues[mappedKey] = numVal;
@@ -783,6 +826,7 @@
     truncateText,
     sanitizePrefs,
     normalizePseudoKey,
+    extractNumericValue,
     shortStatLabel,
     calculateTotals,
   };

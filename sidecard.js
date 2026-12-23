@@ -296,6 +296,10 @@
       border-color: var(--ets-gold);
     }
 
+    .ets-input.is-invalid {
+      border-color: #d26868;
+    }
+
     .ets-toggles {
       display: grid;
       gap: 9px;
@@ -437,6 +441,10 @@
       font-size: 11px;
       color: var(--ets-ok);
       min-height: 14px;
+    }
+
+    .ets-status.is-error {
+      color: #f08a8a;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -599,13 +607,17 @@
     ]);
   }
 
-  function showStatus(text) {
+  function showStatus(text, isError) {
     if (!statusEl) return;
     statusEl.textContent = text;
+    statusEl.classList.toggle('is-error', Boolean(isError));
     if (statusTimer) clearTimeout(statusTimer);
     statusTimer = setTimeout(() => {
-      if (statusEl) statusEl.textContent = '';
-    }, 1500);
+      if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.classList.remove('is-error');
+      }
+    }, isError ? 2400 : 1500);
   }
 
   function clearSaveTimer() {
@@ -630,10 +642,50 @@
     if (onDone) onDone(false);
   }
 
+  function validateAttrInput(inputEl, snapDecimal) {
+    if (!inputEl) return true;
+    const raw = (inputEl.value || '').trim();
+    if (!raw) {
+      inputEl.classList.remove('is-invalid');
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.removeAttribute('title');
+      return true;
+    }
+    const num = Number(raw);
+    const invalid = !Number.isFinite(num) || num < 0 || num > MAX_LIMIT_VALUE;
+    inputEl.classList.toggle('is-invalid', invalid);
+    if (invalid) {
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.title = `Enter 0 to ${MAX_LIMIT_VALUE} (ignored while invalid)`;
+      return false;
+    }
+    inputEl.removeAttribute('aria-invalid');
+    inputEl.removeAttribute('title');
+    if (snapDecimal && !Number.isInteger(num)) {
+      inputEl.value = String(Math.floor(num));
+    }
+    return true;
+  }
+
+  function validateAllAttrInputs(snapDecimal) {
+    if (!fields) return true;
+    const s = validateAttrInput(fields.maxStr, snapDecimal);
+    const d = validateAttrInput(fields.maxDex, snapDecimal);
+    const i = validateAttrInput(fields.maxInt, snapDecimal);
+    return s && d && i;
+  }
+
   function persistPrefs(prefs) {
+    const allValid = validateAllAttrInputs(false);
     currentPrefs = normalizePrefs(prefs);
     safeSetStorage({ [STORAGE_KEY]: currentPrefs }, (ok) => {
-      showStatus(ok ? 'Saved' : 'Save failed');
+      if (!ok) {
+        showStatus('Save failed', true);
+      } else if (!allValid) {
+        showStatus(`Ignored invalid limit (0\u2013${MAX_LIMIT_VALUE})`, true);
+      } else {
+        showStatus('Saved', false);
+      }
     });
   }
 
@@ -727,6 +779,7 @@
     fields.groupAllStats.checked = Boolean(p.groupAllStats);
     fields.showReqWarnings.checked = Boolean(p.showReqWarnings);
     fields.temporarilyShowHidden.checked = Boolean(p.temporarilyShowHidden);
+    validateAllAttrInputs(false);
     renderHiddenStats(p);
   }
 
@@ -977,8 +1030,14 @@
 
     Object.keys(fields).forEach((k) => {
       const el = fields[k];
-      el.addEventListener('input', scheduleSave);
-      el.addEventListener('change', scheduleSave);
+      el.addEventListener('input', () => {
+        if (k === 'maxStr' || k === 'maxDex' || k === 'maxInt') validateAttrInput(el, false);
+        scheduleSave();
+      });
+      el.addEventListener('change', () => {
+        if (k === 'maxStr' || k === 'maxDex' || k === 'maxInt') validateAttrInput(el, true);
+        scheduleSave();
+      });
     });
   }
 

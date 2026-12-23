@@ -4,6 +4,16 @@ All notable changes to **Exile Trade Sums** are documented in this file using th
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-23
+
+### Fixed
+- **Preferences & Hidden Stats (`content.js`):** Fixed `getPrefs(null)` / `enqueueCards` passing `null` instead of `undefined`, which silently reset all live renders to `DEFAULT_PREFS` (ignoring `Max Str/Dex/Int`, toggles, and hidden stats). Also prevented duplicate re-renders on `chrome.storage.onChanged` echoes.
+- **Sorting & `Load More` (`sorter.js`, `content.js`):** Excluded `.row.controls` (`Load More` button row) from item sorting; re-applied active single/multi-sort when `Load More` appends/prepends rows; auto-cleared stale sort state & indicators when a new search replaces rows inside a reused `.resultset`; eliminated the O(N²) `refreshActiveIndicators` cascade and per-card `getComputedStyle` thrashing (`13×` faster on 200-card re-renders).
+- **Mainstat Re-Render & PoE 1 Defences (`parser.js`, `content.js`):** Ignored injected `[data-poe2tt]` badges (e.g. `×2` weight tags) when parsing defences so re-rendering no longer loses `localDefences` or drops Multi-Sort scores; added `at max Quality:` preview parsing and thousands-comma handling; preserved native element `title` attributes.
+- **PoE 1 / PoE 2 Parser & Calculator Parity (`parser.js`, `calculator.js`):** Merged `+` and `-` template lines of the same stat (e.g. Kalandra/Reflected/Scourge); added `+Level of all Skill Gems`, `+Level of Socketed Gems`, `Elemental as Extra Chaos`, `ES Regen/s`, `maximum Life/Mana/ES %`, and `Total Mana Cost of Skills`; allowed `4–8` span `Requires` wrappers with `(augmented)`/`(unmet)`; skipped range-only `.lc.l` tags before `P`/`S` and cleared ambiguous combined tags (`P5 + S2`); narrowed Jewel/Jewellery/Heist Trinket detection to base-type lines (guarding `Ring Mail` and property lines mentioning `Jewel`); prevented contradictory `Empty Modifier` splits (e.g. `1 Empty Modifier (2S)`) from split hybrid lines; extracted range midpoints on native pseudo lines and normalized variant pseudo wording; stripped inline `(crafted)`/`(implicit)` tags.
+- **Compact Layout & Input Feedback (`styles.css`, `popup.js`, `popup.css`, `sidecard.js`):** Added left-aligned `.poe2tt-totals--left` matching PoE 1 Compact / Compact Two-Columned views (auto-refreshed on `.layout-btn` toggle); wrapped long lines instead of overflowing narrow boxes; capped `.poe2tt-sort-bar` height (`max-height: min(35vh, 220px)`); added red `.is-invalid` & status feedback for out-of-range numeric limits (`0–999999`).
+- **Regression Tests (`tests/test_runner.html`):** Added 4 PoE 1 / PoE 2 regression tests (`51 passed, 0 failed`; `security_stress_runner.html`: `19 passed, 0 failed`).
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

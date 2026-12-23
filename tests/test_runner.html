@@ -1919,7 +1919,212 @@
       }
     });
 
-    Promise.all(asyncTests).then(() => {
+    // --- PoE 1 live stress-test regression tests (v1.9.1, PoE 1 & PoE 2 parity) ---
+    const deferredAsyncTests = [];
+    function queueSerialTest(name, fn) {
+      deferredAsyncTests.push({ name, fn });
+    }
+
+    queueSerialTest('reg_enqueue_cards_preserves_current_prefs_not_null_override', async () => {
+      const origChrome = window.chrome;
+      const rs = createEl(`
+        <div class="resultset">
+          <div class="row" data-id="pref1">
+            <div class="item-popup item-popup--rare">
+              <div class="item-popup__header"><div class="item-popup__header-line">Ruby Ring</div></div>
+              <div class="item-popup__content">
+                <div class="item-mod item-mod--explicit"><span class="s lc">+30% to Fire Resistance</span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc">+20% to Cold Resistance</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.getElementById('fixtures').appendChild(rs);
+      try {
+        window.chrome = {
+          runtime: { lastError: null },
+          storage: {
+            local: {
+              get: (_keys, cb) => cb({ poe2tt_prefs: { showTotals: true, hiddenStats: ['eleRes'], hiddenStatLabels: { eleRes: 'Elemental Resistance' } } }),
+              set: (_obj, cb) => { if (cb) cb(); },
+            },
+            onChanged: { addListener: () => {} },
+          },
+        };
+        await window.PoE2TTContent.loadPrefs();
+        assertEqual(window.PoE2TTContent.getPrefs(null).hiddenStats, ['eleRes'], 'getPrefs(null) must fall back to currentPrefs');
+        await window.PoE2TTContent.enqueueCards(window.PoE2TTContent.collectCandidateCards(rs), { chunkSize: 12 });
+        const totals = rs.querySelector('[data-poe2tt="totals"]');
+        assert(totals, 'totals injected');
+        assert(!/total Elemental Resistance/i.test(totals.textContent), 'hidden eleRes must stay hidden after enqueueCards: ' + totals.textContent);
+        assert(/total to Fire Resistance/i.test(totals.textContent), 'non-hidden Fire Res must remain visible');
+      } finally {
+        rs.remove();
+        window.chrome = origChrome;
+      }
+    });
+
+    queueSerialTest('reg_load_more_resorts_and_ignores_controls_row_and_reused_resultset', async () => {
+      window.PoE2TTSorter.resetSort(null);
+      const makeRow = (id, fire) => `
+        <div class="row" data-id="${id}">
+          <div class="item-popup item-popup--rare">
+            <div class="item-popup__header"><div class="item-popup__header-line">Ruby Ring</div></div>
+            <div class="item-popup__content">
+              <div class="item-mod item-mod--explicit"><span class="s lc">+${fire}% to Fire Resistance</span></div>
+            </div>
+          </div>
+        </div>
+      `;
+      const rs = createEl('<div class="resultset"></div>');
+      rs.innerHTML = makeRow('r1', 20) + makeRow('r2', 40) + '<div class="row controls"><button class="btn load-more-btn">Load More</button></div>';
+      document.getElementById('fixtures').appendChild(rs);
+      try {
+        window.PoE2TTContent.processAll(rs, window.PoE2TTCalc.DEFAULT_PREFS);
+        assertEqual(window.PoE2TTContent.collectCandidateCards(rs).length, 2, 'div.row.controls excluded from candidate cards');
+        window.PoE2TTSorter.sortRowsByKey(rs, 'fireRes'); // desc: r2 (40), r1 (20)
+        window.PoE2TTSorter.sortRowsByKey(rs, 'fireRes'); // asc: r1 (20), r2 (40)
+
+        // Simulate PoE 1 Load More inserting new unsorted rows ABOVE old rows
+        const newRow = createEl(makeRow('r3', 10));
+        rs.insertBefore(newRow, rs.firstChild);
+        await window.PoE2TTContent.enqueueCards([newRow], { chunkSize: 12, prefs: window.PoE2TTCalc.DEFAULT_PREFS });
+        const orderAfter = Array.from(rs.querySelectorAll('.row:not(.controls)')).map((r) => r.getAttribute('data-id'));
+        assertEqual(orderAfter, ['r3', 'r1', 'r2'], 'Load More re-sorts all rows ascending instead of leaving new rows unsorted on top');
+        assert(rs.lastElementChild.classList.contains('controls'), 'controls row stays at bottom');
+
+        // Simulate Vue reusing .resultset on a brand new search (zero row overlap)
+        rs.innerHTML = makeRow('n1', 15) + makeRow('n2', 25);
+        await window.PoE2TTContent.enqueueCards(Array.from(rs.children), { chunkSize: 12, prefs: window.PoE2TTCalc.DEFAULT_PREFS });
+        assertEqual(window.PoE2TTSorter.getState().mode, null, 'stale sort auto-cleared when all rows replaced');
+        assertEqual(rs.querySelectorAll('[data-poe2tt="sort-arrow"]').length, 0, 'stale arrows removed from new search');
+      } finally {
+        window.PoE2TTSorter.resetSort(null);
+        rs.remove();
+      }
+    });
+
+    test('reg_mainstat_weight_badge_survives_rerender_and_max_quality_label', () => {
+      window.PoE2TTSorter.resetSort(null);
+      const rs = createEl(`
+        <div class="resultset">
+          <div class="row" data-id="mw1">
+            <div class="item-popup item-popup--rare">
+              <div class="item-popup__header"><div class="item-popup__header-line">Runic Crown</div></div>
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property">Ward: 240 (augmented)</div>
+                <div class="item-property item-popup__property">Ward at max Quality: 288</div>
+                <div class="item-mod item-mod--explicit"><span class="s lc">+60 to Ward</span></div>
+                <div class="item-mod item-mod--explicit"><span class="s lc">40% increased Ward</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="row" data-id="mw2">
+            <div class="item-popup item-popup--rare">
+              <div class="item-popup__header"><div class="item-popup__header-line">Runic Crown</div></div>
+              <div class="item-popup__content">
+                <div class="item-property item-popup__property">Ward: 180 (augmented)</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.getElementById('fixtures').appendChild(rs);
+      try {
+        window.PoE2TTContent.processAll(rs, window.PoE2TTCalc.DEFAULT_PREFS);
+        window.PoE2TTSorter.addOrWeightMultiKey(rs, 'mainWard', { deferReorder: false });
+        window.PoE2TTSorter.addOrWeightMultiKey(rs, 'mainWard', { deferReorder: false }); // x2 badge
+        const parsedAfter = window.PoE2TTParser.parseItemCard(rs.children[0]);
+        assertEqual(parsedAfter.item.localDefences.ward, true, 'localWard preserved with x2 badge');
+        assertEqual(parsedAfter.item.mainDefences.ward, 288, 'max Quality Ward preview parsed cleanly');
+        window.PoE2TTContent.processAll(rs, window.PoE2TTCalc.DEFAULT_PREFS);
+        assert(!/Ward/i.test(rs.children[0].querySelector('[data-poe2tt="totals"]').textContent), 'local Ward stays suppressed after rerender');
+        assert(rs.children[0].querySelector('[data-poe2tt="score-badge"]').textContent.includes('1/1'), 'score badge stays 1/1 after rerender');
+      } finally {
+        window.PoE2TTSorter.resetSort(null);
+        rs.remove();
+      }
+    });
+
+    test('reg_poe1_poe2_parser_calc_and_compact_alignment', () => {
+      // Negative/positive merge + PoE 1 extended stats + inline suffix + combined tag + 4-span requires + Ring Mail guard
+      const calcOut = window.PoE2TTCalc.calculateTotals({
+        game: 'poe1',
+        rarity: 'rare',
+        isHeistTrinket: true,
+        modLines: [
+          { text: '+30% to Global Critical Strike Multiplier', kind: 'explicit', affixType: 'S' },
+          { text: '-10% to Global Critical Strike Multiplier', kind: 'scourge', affixType: null },
+          { text: '+1 to Level of all Skill Gems', kind: 'explicit', affixType: 'P' },
+          { text: '+1 to Level of Socketed Gems', kind: 'explicit', affixType: 'P' },
+          { text: 'Gain 10% of Elemental Damage as Extra Chaos Damage', kind: 'explicit', affixType: 'S' },
+          { text: '-7 to Total Mana Cost of Skills', kind: 'crafted', affixType: 'S' },
+        ],
+        nativePseudos: ['+20% total to Elemental Resistance', 'Adds 10 to 50 Fire Damage to Attacks'],
+      }, window.PoE2TTCalc.DEFAULT_PREFS);
+      const t = calcOut.totalLines.map((l) => l.text);
+      assert(t.includes('+20% total to Global Critical Strike Multiplier'), 'mixed +/- crit multi merged: ' + t.join(' | '));
+      assert(t.includes('+1 total to Level of all Skill Gems'), 'all Skill Gems shown');
+      assert(t.includes('+1 total to Level of Socketed Gems'), 'Socketed Gems shown');
+      assert(t.includes('Gain 10% of Elemental Damage as Extra Chaos Damage (total)'), 'Ele as Extra Chaos shown');
+      assert(t.includes('-7 to Total Mana Cost of Skills (total)'), 'Total Mana Cost shown');
+      assertEqual(calcOut.emptySlots.total, 0, 'full 4-mod Thief Trinket has 0 empty slots');
+      assertEqual(calcOut.sortValues['native:adds to fire damage to attacks'], 30, 'native range pseudo uses midpoint');
+
+      // Contradictory split hybrid guard
+      const hybridOut = window.PoE2TTCalc.calculateTotals({
+        game: 'poe1',
+        rarity: 'rare',
+        modLines: [
+          { text: '+40 to Armour', kind: 'explicit', affixType: 'P' },
+          { text: '+15 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '50% increased Armour', kind: 'explicit', affixType: 'P' },
+          { text: '+90 to maximum Life', kind: 'explicit', affixType: 'P' },
+          { text: '+30% to Fire Resistance', kind: 'explicit', affixType: 'S' },
+        ],
+        nativePseudos: [],
+      }, window.PoE2TTCalc.DEFAULT_PREFS);
+      assertEqual(hybridOut.emptySlots.text, '1 Empty Modifier', 'no impossible (2S) label when usedP > maxP');
+
+      // Base-line Ring Mail guard + 4-span requires + combined P5 + S2 tag + Compact left alignment
+      const compactCard = createEl(`
+        <div class="row" data-id="cmp1">
+          <div class="item-popup item-popup--rare">
+            <div class="item-popup__header"><div class="item-popup__header-line">Gale Hide</div><div class="item-popup__header-line">Ring Mail</div></div>
+            <div class="item-popup__content" style="text-align: left">
+              <div class="item-popup__property">Armour: 1,246 (augmented)</div>
+              <div><span>Requires:</span><span>Level 68</span><span>100 (augmented) Str</span><span>90 (unmet) Int</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">[10-20]</span><span class="lc l pr">P1</span><span class="lc s">+40 to Armour</span></div>
+              <div class="item-mod item-mod--explicit"><span class="lc l">P5 + S2</span><span class="lc s">34% increased Stun and Block Recovery</span></div>
+            </div>
+          </div>
+        </div>
+      `);
+      document.getElementById('fixtures').appendChild(compactCard);
+      try {
+        const parsed = window.PoE2TTParser.parseItemCard(compactCard);
+        assertEqual(parsed.item.isJewellery, false, 'Ring Mail body armour is not jewellery');
+        assertEqual(parsed.item.mainDefences.armour, 1246, 'comma thousands parsed as 1246');
+        assertEqual(parsed.item.requires, { level: 68, str: 100, dex: null, int: 90 }, '4-span + (augmented)/(unmet) requires parsed');
+        assertEqual(parsed.item.modLines[0].affixType, 'P', 'skips [10-20] .lc.l to find P1');
+        assertEqual(parsed.item.modLines[1].affixType, null, 'combined P5 + S2 sets affixType null');
+        window.PoE2TTContent.processCard(compactCard, window.PoE2TTCalc.DEFAULT_PREFS);
+        assert(compactCard.querySelector('[data-poe2tt="totals"]').classList.contains('poe2tt-totals--left'), 'left-aligned compact mode gets poe2tt-totals--left');
+      } finally {
+        compactCard.remove();
+      }
+    });
+
+    Promise.all(asyncTests).then(async () => {
+      for (const item of deferredAsyncTests) {
+        try {
+          await item.fn();
+          results.push({ name: item.name, ok: true });
+        } catch (err) {
+          results.push({ name: item.name, ok: false, error: err && err.message ? err.message : String(err) });
+        }
+      }
       const passed = results.filter((r) => r.ok).length;
       const failed = results.length - passed;
       document.getElementById('test-summary').textContent = JSON.stringify({ passed, failed, results });

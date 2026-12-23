@@ -7,14 +7,17 @@
 
   const pendingQueue = [];
   const pendingSet = new Set();
+  const pendingPrefs = new WeakMap();
   let drainScheduled = false;
+  let dirtySortRefresh = false;
   let drainResolvers = [];
   let currentPrefs = null;
   let activeObserver = null;
+  let layoutClickBound = false;
 
   function getSortRow(el) {
     if (!el || !el.closest) return null;
-    return el.closest('.resultset .row') || el.closest('.row');
+    return el.closest('.resultset .row:not(.controls)') || el.closest('.row:not(.controls)');
   }
 
   function isSafeKey(key) {
@@ -44,7 +47,7 @@
   }
 
   function getPrefs(override) {
-    const raw = override !== undefined ? override : currentPrefs;
+    const raw = (override !== undefined && override !== null) ? override : currentPrefs;
     return global.PoE2TTCalc.sanitizePrefs(raw);
   }
 
@@ -143,7 +146,7 @@
     while ((node = walker.nextNode())) {
       nodeCount += 1;
       if (nodeCount > 200 || fullText.length > 2048) break;
-      if (node.parentElement && node.parentElement.hasAttribute('data-poe2tt-req-warn')) continue;
+      if (node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-poe2tt-req-warn]')) continue;
       const val = node.nodeValue || '';
       segments.push({ node, start: fullText.length, end: fullText.length + val.length });
       fullText += val;
@@ -212,22 +215,42 @@
     for (let i = 0; i < existingWarns.length; i++) existingWarns[i].remove();
   }
 
-  function processCard(cardEl, prefsOverride) {
+  function isCompactAligned(targetEl) {
+    if (!targetEl || targetEl.nodeType !== 1 || typeof global.getComputedStyle !== 'function') return false;
+    try {
+      const align = (global.getComputedStyle(targetEl).textAlign || '').toLowerCase();
+      return align === 'left' || align === 'start';
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function processCard(cardEl, prefsOverride, options) {
     if (!cardEl || cardEl.nodeType !== 1 || isInjectedNode(cardEl)) return false;
 
     const parsed = global.PoE2TTParser.parseItemCard(cardEl);
     if (!parsed) return false;
 
+    const deferSortRefresh = Boolean(options && options.deferSortRefresh);
+    const alignCache = options && options.alignCache ? options.alignCache : null;
     const prefs = getPrefs(prefsOverride);
     const result = global.PoE2TTCalc.calculateTotals(parsed.item, prefs);
     const itemBoxEl = parsed.itemBoxEl;
     const sortRow = getSortRow(cardEl) || cardEl;
+    const alignContainer = (cardEl.closest && cardEl.closest('.resultset')) || null;
+    let alignLeft = false;
+    if (alignCache && alignContainer && alignCache.has(alignContainer)) {
+      alignLeft = alignCache.get(alignContainer);
+    } else {
+      alignLeft = isCompactAligned(parsed.statsInsertTarget);
+      if (alignCache && alignContainer) alignCache.set(alignContainer, alignLeft);
+    }
     if (global.PoE2TTSorter) {
       global.PoE2TTSorter.registerRowData(sortRow, result);
     }
 
-    // Tag header & bottom Q20 mainstat defence elements (Armour / Evasion / Energy Shield)
-    // as selectable for Multi-Sort (normal click remains native to PoE 2 Trade).
+    // Tag header & bottom Q20 mainstat defence elements (Armour / Evasion / Energy Shield / Ward)
+    // as selectable for Multi-Sort (normal click remains native to Trade).
     if (!parsed.item.isJewellery && parsed.mainDefenceElements) {
       const MAIN_KEY_MAP = {
         armour: 'mainArmour',
@@ -243,7 +266,12 @@
         entry.el.setAttribute('data-poe2tt-mainstat-key', key);
         entry.el.setAttribute('data-poe2tt-mainstat-value', String(val));
         entry.el.classList.add('poe2tt-mainstat');
-        entry.el.title = 'Ctrl/Shift+Click: add/weight · Ctrl/Shift+Right-Click: remove';
+        if (!entry.el.hasAttribute('data-poe2tt-orig-title')) {
+          entry.el.setAttribute('data-poe2tt-orig-title', entry.el.title || '');
+        }
+        const origTitle = entry.el.getAttribute('data-poe2tt-orig-title');
+        const hint = 'Ctrl/Shift+Click: add/weight · Ctrl/Shift+Right-Click: remove';
+        entry.el.title = origTitle ? `${origTitle} — ${hint}` : hint;
       }
     }
 
@@ -267,9 +295,10 @@
       if (hasTotals || hasEmpty) {
         const block = document.createElement('div');
         block.setAttribute('data-poe2tt', 'totals');
-        block.className = parsed.hasNativePseudos
-          ? 'poe2tt-totals'
-          : 'poe2tt-totals poe2tt-totals--separated';
+        const classes = ['poe2tt-totals'];
+        if (!parsed.hasNativePseudos) classes.push('poe2tt-totals--separated');
+        if (alignLeft) classes.push('poe2tt-totals--left');
+        block.className = classes.join(' ');
 
         const pseudoLineBase = parsed.isBemPopup
           ? 'item-mod item-mod--pseudo'
@@ -324,9 +353,11 @@
           itemBoxEl.appendChild(block);
         }
 
-        if (global.PoE2TTSorter) {
+        if (!deferSortRefresh && global.PoE2TTSorter) {
           global.PoE2TTSorter.refreshActiveIndicators(block);
         }
+      } else if (!deferSortRefresh && global.PoE2TTSorter) {
+        global.PoE2TTSorter.refreshActiveIndicators(itemBoxEl);
       }
     } finally {
       if (activeObserver && typeof activeObserver.takeRecords === 'function') {
@@ -342,7 +373,7 @@
 
   function collectCandidateCards(root) {
     if (!root || !root.querySelectorAll) return [];
-    const rows = root.querySelectorAll('.resultset .row');
+    const rows = root.querySelectorAll('.resultset .row:not(.controls)');
     if (rows.length > 0) return Array.from(rows);
     return Array.from(root.querySelectorAll('.item-popup__content, .itemBoxContent'));
   }
@@ -352,6 +383,7 @@
     const seen = new Set();
     const add = (el) => {
       if (!el || el.nodeType !== 1 || isInjectedNode(el) || seen.has(el)) return;
+      if (el.matches && el.matches('.row.controls')) return;
       seen.add(el);
       out.push(el);
     };
@@ -360,26 +392,26 @@
       const node = nodes[i];
       if (!node || node.nodeType !== 1 || isInjectedNode(node)) continue;
 
-      if (node.matches && (node.matches('.row') || node.matches('.item-popup__content, .itemBoxContent'))) {
+      if (node.matches && (node.matches('.row:not(.controls)') || node.matches('.item-popup__content, .itemBoxContent'))) {
         add(node);
         continue;
       }
 
       const nested = node.querySelectorAll
-        ? node.querySelectorAll('.resultset .row, .row, .item-popup__content, .itemBoxContent')
+        ? node.querySelectorAll('.resultset .row:not(.controls), .row:not(.controls), .item-popup__content, .itemBoxContent')
         : [];
       let foundNested = false;
       for (let j = 0; j < nested.length; j++) {
         const cand = nested[j];
         if (isInjectedNode(cand)) continue;
         // Prefer .row over inner content container when both exist
-        if (cand.matches('.item-popup__content, .itemBoxContent') && cand.closest('.row')) continue;
+        if (cand.matches('.item-popup__content, .itemBoxContent') && cand.closest('.row:not(.controls)')) continue;
         add(cand);
         foundNested = true;
       }
 
       if (!foundNested && node.closest) {
-        const ancestor = node.closest('.row') || node.closest('.item-popup__content, .itemBoxContent');
+        const ancestor = node.closest('.row:not(.controls)') || node.closest('.item-popup__content, .itemBoxContent');
         if (ancestor && !isInjectedNode(ancestor)) add(ancestor);
       }
     }
@@ -400,12 +432,18 @@
     const chunkSize = Number.isInteger(opts.chunkSize) && opts.chunkSize > 0
       ? opts.chunkSize
       : DEFAULT_CHUNK_SIZE;
-    const prefs = opts.prefs || null;
+    const hasOverride = opts.prefs !== undefined && opts.prefs !== null;
     const onChunk = typeof opts.onChunk === 'function' ? opts.onChunk : null;
 
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
-      if (!card || card.nodeType !== 1 || isInjectedNode(card) || pendingSet.has(card)) continue;
+      if (!card || card.nodeType !== 1 || isInjectedNode(card)) continue;
+      if (hasOverride) {
+        pendingPrefs.set(card, opts.prefs);
+      } else {
+        pendingPrefs.delete(card);
+      }
+      if (pendingSet.has(card)) continue;
       pendingSet.add(card);
       pendingQueue.push(card);
     }
@@ -417,19 +455,33 @@
 
       const drain = () => {
         if (pendingQueue.length === 0) {
+          const shouldRefresh = dirtySortRefresh;
+          dirtySortRefresh = false;
           drainScheduled = false;
+          if (shouldRefresh && global.PoE2TTSorter) {
+            if (typeof global.PoE2TTSorter.onCardsUpdated === 'function') {
+              global.PoE2TTSorter.onCardsUpdated(null);
+            } else {
+              global.PoE2TTSorter.refreshActiveIndicators(null);
+            }
+          }
           const resolvers = drainResolvers.splice(0, drainResolvers.length);
           for (let i = 0; i < resolvers.length; i++) resolvers[i]();
           return;
         }
 
         const batch = pendingQueue.splice(0, chunkSize);
+        const alignCache = new WeakMap();
         let processed = 0;
         for (let i = 0; i < batch.length; i++) {
           const card = batch[i];
           pendingSet.delete(card);
+          const cardPrefs = pendingPrefs.has(card) ? pendingPrefs.get(card) : undefined;
+          pendingPrefs.delete(card);
           try {
-            processCard(card, prefs);
+            if (processCard(card, cardPrefs, { deferSortRefresh: true, alignCache })) {
+              dirtySortRefresh = true;
+            }
           } catch (_err) {
             // Isolate card errors so the remaining queue keeps draining.
           }
@@ -440,7 +492,16 @@
         if (pendingQueue.length > 0) {
           scheduleChunk(drain);
         } else {
+          const shouldRefresh = dirtySortRefresh;
+          dirtySortRefresh = false;
           drainScheduled = false;
+          if (shouldRefresh && global.PoE2TTSorter) {
+            if (typeof global.PoE2TTSorter.onCardsUpdated === 'function') {
+              global.PoE2TTSorter.onCardsUpdated(null);
+            } else {
+              global.PoE2TTSorter.refreshActiveIndicators(null);
+            }
+          }
           const resolvers = drainResolvers.splice(0, drainResolvers.length);
           for (let i = 0; i < resolvers.length; i++) resolvers[i]();
         }
@@ -452,8 +513,15 @@
 
   function processAll(root, prefsOverride) {
     const cards = collectCandidateCards(root || document);
+    const alignCache = new WeakMap();
+    let touched = false;
     for (let i = 0; i < cards.length; i++) {
-      processCard(cards[i], prefsOverride);
+      if (processCard(cards[i], prefsOverride, { deferSortRefresh: true, alignCache })) {
+        touched = true;
+      }
+    }
+    if (touched && global.PoE2TTSorter) {
+      global.PoE2TTSorter.refreshActiveIndicators(null);
     }
     return cards.length;
   }
@@ -521,9 +589,24 @@
     if (chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local' || !changes[STORAGE_KEY]) return;
-        currentPrefs = global.PoE2TTCalc.sanitizePrefs(changes[STORAGE_KEY].newValue);
+        const nextPrefs = global.PoE2TTCalc.sanitizePrefs(changes[STORAGE_KEY].newValue);
+        if (currentPrefs !== null && JSON.stringify(nextPrefs) === JSON.stringify(currentPrefs)) {
+          return;
+        }
+        currentPrefs = nextPrefs;
         enqueueCards(collectCandidateCards(document), { chunkSize: DEFAULT_CHUNK_SIZE });
       });
+    }
+
+    if (!layoutClickBound && typeof document !== 'undefined') {
+      document.addEventListener('click', (ev) => {
+        const target = ev && ev.target;
+        if (!target || !target.closest || !target.closest('.layout-btn')) return;
+        global.setTimeout(() => {
+          enqueueCards(collectCandidateCards(document), { chunkSize: DEFAULT_CHUNK_SIZE });
+        }, 80);
+      });
+      layoutClickBound = true;
     }
   }
 
